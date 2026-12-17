@@ -1,0 +1,29 @@
+{# A card's edit form, in #board-modal in place of its dialog
+   (board_card_detail.html). Save answers with the dialog again; a refused
+   value shows in the form's .form-error and the form stays as typed. Back
+   loads the dialog as it was.
+   Save sends every field, and the revision the form was opened at: if the
+   card was edited since (an agent's PATCH), nothing is saved, and the form
+   keeps what was typed and offers the latest version (board_card_stale.html). #}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="board-edit-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-edit-heading" class="title-lg">Edit card {{ card.id }}</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <form hx-post="/actions/board/cards/{{ card.id }}/update" hx-target="closest .modal-backdrop" hx-swap="outerHTML"
+          hx-sync="this:drop">
+      <input type="hidden" name="revision" value="{{ card.revision }}">
+      {% with prefix = "board-edit" %}{% include "partials/board_card_fields.html" %}{% endwith %}
+      <div class="form-error" role="alert"></div>
+      <div class="board-card-actions">
+        <button class="btn btn-primary" type="submit">Save</button>
+        <button class="btn" type="button" id="board-edit-back"
+                hx-get="/partials/board/cards/{{ card.id }}" hx-target="#board-modal" hx-swap="innerHTML"
+                hx-sync="this:drop">Back</button>
+      </div>
+    </form>
+  </div>
+</div>

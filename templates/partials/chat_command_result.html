@@ -1,0 +1,25 @@
+<div class="msg user"><div class="msg-body mobile-scroll">{{ text }}</div></div>
+{# command-output: its text boxes keep the CLI's columns and scroll sideways (app.css). #}
+<div class="msg hermes"><div class="msg-body markdown-body command-output">{{ html | safe }}
+{% if view %}{% include "partials/chat_command_view.html" %}{% endif %}
+{# A command web chat asks about first (/yolo, an uploading /debug, /cron remove,
+   /restart, ...): the button sends it, with the token that says it was confirmed.
+   It names its chat like a Retry does (chat.js adds pending_job). A command web
+   chat does itself names what the button does (confirm_label). #}
+{% if confirm_token %}
+<div class="command-confirm" data-command-confirm>
+  <button type="button" class="btn" hx-post="/chat/send"
+          hx-vals='{{ {"text": text, "confirm": confirm_token} | tojson }}'
+          hx-include="#chat-session-id" hx-target="#chat-msgs" hx-swap="beforeend"
+          hx-sync="this:drop">{{ confirm_label or ("Send " ~ text) }}</button>
+</div>
+{% endif %}
+</div></div>
+{% if reset_session %}{% include "partials/chat_session_reset.html" %}{% endif %}
+{% if model_info %}
+<section id="sec-model" hx-swap-oob="innerHTML">
+  {% with info=model_info, action_error=None, saved=model_saved %}
+  {% include "partials/model.html" %}
+  {% endwith %}
+</section>
+{% endif %}

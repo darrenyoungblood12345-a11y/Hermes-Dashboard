@@ -1,0 +1,31 @@
+<div class="card">
+  <h2 class="card-title">Daily Overview</h2>
+  {% if not entries %}
+  <div class="muted">No daily entries yet — the midnight retrospective job hasn't run.</div>
+  {% endif %}
+  <div class="feed" style="max-height: 420px;">
+    {% for entry in entries %}
+    <div x-data="{ open: false }" style="border-bottom: 1px solid var(--border); padding: 10px 4px;">
+      <div class="collapsible-header" role="button" tabindex="0" :aria-expanded="open" @click="open = !open">
+        <div class="collapsible-text">
+          <strong>{{ entry.date }}</strong>
+          {% if entry.is_example %}<span class="badge badge-muted" style="margin-left: 6px;">example</span>{% endif %}
+          <div class="muted" x-show="!open">{{ entry.summary | shorten(110) }}</div>
+        </div>
+        <span class="muted collapsible-icon" x-text="open ? '▾' : '▸'"></span>
+      </div>
+      <div x-show="open" x-cloak style="margin-top: 8px;">
+        <p style="margin: 0 0 10px;">{{ entry.summary }}</p>
+        <ol style="margin: 0; padding-left: 20px;">
+          {% for s in entry.suggestions %}
+          <li style="margin-bottom: 6px;">
+            {{ s.text }}
+            {% with date = entry.date, index = loop.index0, is_example = entry.is_example %}{% include "partials/daily_suggestion_status.html" %}{% endwith %}
+          </li>
+          {% endfor %}
+        </ol>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>

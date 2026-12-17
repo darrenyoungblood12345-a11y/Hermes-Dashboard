@@ -1,0 +1,55 @@
+{# How the Economics tab writes money and amounts (templates/economics.html
+   and its partials). A figure the services couldn't make is None, and says
+   so: nothing here turns it into a zero. #}
+
+{# Dollars: $1,234.56; an amount above zero that rounds to nothing is
+   "under $0.01", so a pool's small earnings don't read as no earnings; a
+   negative one has its minus before the dollar sign (-$36.37). #}
+{% macro usd(x) -%}
+{%- if x is none -%}Unavailable
+{%- elif x < 0 -%}-${{ "{:,.2f}".format(-x) }}
+{%- elif x < 0.005 and x > 0 -%}under $0.01
+{%- else -%}${{ "{:,.2f}".format(x) }}
+{%- endif -%}
+{%- endmacro %}
+
+{# A balance in XMR, to the 6 decimals the pool's payouts are set in. #}
+{% macro xmr(x) -%}
+{%- if x is none -%}Unavailable{%- else -%}{{ "%.6f" | format(x) }} XMR{%- endif -%}
+{%- endmacro %}
+
+{# An XMR rate (a day's or a month's earnings): 3 significant figures and no
+   exponent, so 0.0000288 and never 2.88e-05. The exponent comes from the
+   figure already rounded to 3 figures, so 0.00009996 is 0.000100. #}
+{% macro xmr_rate(x) -%}
+{%- if x is none -%}Unavailable
+{%- else -%}
+{%- set exponent = ("%.2e" | format(x)).split("e")[1] | int -%}
+{{ "%.*f" | format([2 - exponent, 0] | max, x) }} XMR
+{%- endif -%}
+{%- endmacro %}
+
+{# A threshold as the pool states it: 0.01 XMR, not 0.010000 XMR. #}
+{% macro xmr_short(x) -%}
+{{ ("%.6f" | format(x)).rstrip("0").rstrip(".") }} XMR
+{%- endmacro %}
+
+{# A share as a whole percent. #}
+{% macro pct(x) -%}
+{{ "%.0f" | format(x) }}%
+{%- endmacro %}
+
+{# A dollar value of XMR at the pool's price now. #}
+{% macro at_price(x) -%}
+{%- if x is none -%}dollar value unavailable{%- else -%}{{ usd(x) }} at today's price{%- endif -%}
+{%- endmacro %}
+
+{# The balance's net: red with its minus sign when the costs are more than
+   the income. Inline, as partials/form_error.html is: --red in app.css's
+   Economics block would break the rule that the blocks after the Board's
+   name no status colour (tests/test_board_css.py). #}
+{% macro net(x) -%}
+{%- if x is not none and x < 0 -%}
+<span class="econ-negative" style="color: var(--red);">{{ usd(x) }}</span>
+{%- else -%}{{ usd(x) }}{%- endif -%}
+{%- endmacro %}

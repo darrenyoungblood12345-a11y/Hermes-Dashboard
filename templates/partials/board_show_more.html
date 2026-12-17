@@ -1,0 +1,10 @@
+{# Where a column or the archive is cut short: its next page loads in place
+   of this button, with the next button under it while there are more
+   (partials_board.board_more). The answer sets the page's address to how
+   many cards the list then shows, and every refresh and action keeps that
+   (partials_board.shown_counts). It shares its list's sync slot with the
+   refresh, so a refresh can't swap the list away under it. #}
+<button type="button" class="btn board-show-more" id="board-show-more-{{ next.list }}"
+        hx-get="/partials/board/more/{{ next.list }}?{{ {'cursor': next.cursor, 'above': next.shown} | urlencode }}"
+        hx-target="this" hx-swap="outerHTML" hx-sync="{{ '#sec-board-archived' if next.list == 'archived' else '#sec-board' }}:drop"
+        aria-label="Show {{ next.count }} more {{ next.label }} card{{ '' if next.count == 1 else 's' }}">Show {{ next.count }} more</button>

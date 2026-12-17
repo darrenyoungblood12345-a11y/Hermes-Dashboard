@@ -1,0 +1,39 @@
+{# How current a mirror agent's copy is (agent_sync.sync_status), and Sync
+   now. The hidden poller re-reads the card: every 2 s while a pull runs,
+   else every 30 s. It says which pull's end the page has seen (?seen=);
+   once a newer one has ended the answer carries HX-Trigger: agent-synced,
+   and the page's other cards load the new copy.
+   The button and the poller share one request slot on #sec-agent-sync, as
+   the Version card's do: a press is never lost to a poll, nor doubled. #}
+{% set sync = agent.sync %}
+<div hidden hx-get="/partials/agents/{{ agent.id }}/sync?seen={{ sync.finished_at or 'never' }}"
+     hx-trigger="every {{ '2s' if sync.running else '30s' }}"
+     hx-target="#sec-agent-sync" hx-swap="innerHTML" hx-sync="#sec-agent-sync:abort"></div>
+<div class="card">
+  <h2 class="card-title">Sync · {{ agent.label }}</h2>
+  <div class="agent-sync-line">
+    {% if sync.running %}<span class="badge">syncing…</span>
+    {% elif sync.state == 'synced' %}<span class="badge badge-green">synced</span>
+    {% elif sync.state == 'stale' %}<span class="badge badge-yellow">stale</span>
+    {% elif sync.state == 'offline' %}<span class="badge badge-muted">offline</span>
+    {% else %}<span class="badge badge-muted">not synced</span>
+    {% endif %}
+    <span>{% if sync.synced_ago %}Last copied {{ sync.synced_ago }}{% else %}Nothing copied from {{ agent.place }} yet{% endif %}</span>
+    <button id="agent-sync-btn" type="button" class="btn" hx-post="/actions/agents/{{ agent.id }}/sync"
+            hx-target="#sec-agent-sync" hx-swap="innerHTML" hx-sync="#sec-agent-sync:drop"
+            title="Copy everything again from {{ agent.place }} now">Sync now</button>
+  </div>
+  <div class="muted fine-print">
+    This page shows a read-only copy of the Hermes agent on {{ agent.place }}: its chats, model, memory and
+    skills as of the last copy. Nothing here can change it.
+    {#- The host is the one the last copy came over: a try that failed may have been to another. #}
+    {%- if sync.duration_s is not none %} The last try took {{ "%.1f" | format(sync.duration_s) }} s{% if not sync.error and sync.host and sync.host != 'local folder' %} over {{ sync.host }}{% endif %}.{% endif %}
+  </div>
+  {% if sync.error %}
+  <div class="badge badge-red" style="margin-top: 8px;">The last try failed: {{ sync.error }}</div>
+  {% if sync.synced_ago %}<div class="muted fine-print">Showing the last copy. While {{ agent.place }} is asleep or disconnected, it is tried again every few minutes.</div>{% endif %}
+  {% endif %}
+  {% for part, why in (sync.part_errors or {}).items() %}
+  <div class="muted fine-print">Kept from an earlier copy: {{ part }} ({{ why }})</div>
+  {% endfor %}
+</div>

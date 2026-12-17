@@ -1,0 +1,95 @@
+{# One sync scope with the 60 s poll on #sec-connections (hx-sync="this:abort"):
+   an action aborts an in-flight poll, a poll is dropped while an action runs,
+   and a second action (double click) is dropped. Stable ids let htmx put focus
+   back on the switch or button after the swap.
+   The last action's outcome (an error, Hermes's refusal to restart while
+   sessions are live, a restart under way, or "Gateway restarted") is kept
+   through the polls, but only the action's own response (announce) carries
+   the live role, so a screen reader announces it once rather than every
+   minute. Every viewer sees the restart note, so it shows its age and expires
+   after a few minutes.
+   The count and the names' status are what the running gateway has: a toggle
+   only takes effect on restart, so until then its platform says so.
+   Once the note expires, a poll takes away the element focus rested on: focus
+   goes to the title (data-focus-fallback, chat.js), and stays on it by its id. #}
+<div class="card">
+  <h2 id="connections-title" class="card-title" tabindex="-1" data-focus-fallback>Connections — {{ summary.connected_count }} of {{ summary.total }} connected</h2>
+  {% if action_error %}
+  <div id="connections-error" class="badge badge-red"{% if announce %} role="alert"{% endif %} style="margin-bottom: 8px;">{{ action_error }}</div>
+  {% endif %}
+  {% if restart_refusal and summary.pending_restart %}
+  {# Hermes v0.23 won't restart a gateway with live sessions unless told to
+     (`--yes`): what it said, and the choice it leaves. #}
+  {% set live = restart_refusal.count %}
+  <div id="connections-refusal" class="badge badge-yellow"{% if announce %} role="alert"{% endif %} style="margin-bottom: 8px; display: block; text-transform: none; line-height: 1.6;">
+    Hermes didn't restart the gateway: {{ live }} live {{ live | plural("session") }} would be interrupted.
+    {%- for work in restart_refusal.work[:4] %}<br>· {{ work }}{% endfor %}
+    {%- if restart_refusal.work | length > 4 %}<br>· and {{ restart_refusal.work | length - 4 }} more{% endif %}
+    <br>Let {{ "it" if live == 1 else "them" }} finish and Apply again, or restart anyway.
+    {#- Restart anyway forces only for work Hermes names by its id
+        (platforms.restart_anyway); while other work is live it asks again. #}
+    {%- if refusal_unnamed_work %}<br>Hermes doesn't name some of this work, so the dashboard can't confirm it's the same when you press Restart anyway, and asks again rather than interrupt it. <code>hermes gateway restart --yes</code> in a terminal restarts regardless.{% endif %}
+  </div>
+  {% endif %}
+  <div class="row" style="align-items: center;">
+    {% for p in summary.platforms %}
+    <div style="display: flex; align-items: center; gap: 8px; flex: 0 1 auto;">
+      {% if p.configured or p.enabled %}
+      <form id="connections-switch-{{ p.id }}"
+            hx-post="/actions/connections/{{ p.id }}/toggle" hx-target="#sec-connections" hx-swap="innerHTML"
+            hx-trigger="click" hx-sync="#sec-connections:drop" style="display: inline; cursor: pointer;"
+            role="switch" tabindex="0" aria-checked="{{ 'true' if p.enabled else 'false' }}" aria-label="{{ p.name }}"
+            title="{{ 'Disable' if p.enabled else 'Enable' }} {{ p.name }} (applies on gateway restart)">
+        <input type="hidden" name="enabled" value="{{ 'false' if p.enabled else 'true' }}">
+        <span class="toggle {{ 'on' if p.enabled }}"></span>
+      </form>
+      {% else %}
+      <span class="toggle" title="No credentials configured for {{ p.name }} — set them up in Hermes first" style="opacity: 0.4;"></span>
+      {% endif %}
+      <span class="{{ 'muted' if p.status != 'connected' }}">{{ p.name }}</span>
+      {% if p.pending %}<span class="badge badge-yellow">{{ 'on' if p.enabled else 'off' }} after restart</span>{% endif %}
+    </div>
+    {% endfor %}
+    {% if restart_requested_age_s is not none %}
+    {# Apply's restart is under way: no second Apply. "Restart anyway" lets
+       running turns finish first; a plain Apply only gets past Hermes's
+       check with nothing live. Same id as the Apply button, so focus moves
+       onto it; it may wrap on a phone. #}
+    {% set ago %}{% if restart_requested_age_s >= 60 %} · {{ restart_requested_age_s // 60 }}m ago{% elif restart_requested_age_s >= 5 %} · {{ restart_requested_age_s }}s ago{% endif %}{% endset %}
+    <span id="connections-apply" class="badge badge-yellow"{% if announce %} role="status"{% endif %} tabindex="-1"
+          style="flex: 0 1 auto; margin-left: auto;">
+      {%- if restart_forced %}Restart requested{{ ago }} — Hermes restarts once running turns finish
+      {%- else %}Restarting gateway{{ ago }}{% endif %}</span>
+    {% elif summary.pending_restart %}
+    <span style="display: flex; flex-wrap: wrap; gap: 8px; flex: 0 1 auto; margin-left: auto;">
+    <button id="connections-apply" class="btn btn-primary"
+            hx-post="/actions/connections/apply" hx-target="#sec-connections" hx-swap="innerHTML"
+            hx-sync="#sec-connections:drop"
+            hx-confirm="Restart the Hermes gateway now? Active platform connections (e.g. Discord) will briefly disconnect.">
+      <span class="busy-hide">Apply — restart gateway</span>
+      <span class="busy-show">Restarting gateway …</span>
+    </button>
+    {% if restart_refusal %}
+    {# Accepted while this refusal is the one on record and fresh, after
+       Hermes is asked again, and only if each session live by then is one it
+       names here (platforms.restart_anyway). #}
+    {% set live = restart_refusal.count %}
+    <button id="connections-apply-force" class="btn"
+            hx-post="/actions/connections/apply" hx-vals='{"force": "1", "refusal": "{{ restart_refusal.id }}"}' hx-target="#sec-connections" hx-swap="innerHTML"
+            hx-sync="#sec-connections:drop"
+            hx-confirm="Restart the Hermes gateway with {{ live }} live {{ live | plural('session') }}? Hermes says this interrupts {{ 'it' if live == 1 else 'them' }}.">
+      <span class="busy-hide">Restart anyway (interrupts {{ live }} {{ live | plural("session") }})</span>
+      <span class="busy-show">Restarting gateway …</span>
+    </button>
+    {% endif %}
+    </span>
+    {% elif restarted_age_s is not none %}
+    {# Same id as the Apply button, so focus moves onto the result and stays
+       on it through the polls while the note lasts. #}
+    <span id="connections-apply" class="badge badge-green"{% if announce %} role="status"{% endif %} tabindex="-1"
+          style="flex: 0 0 auto; margin-left: auto;">Gateway restarted
+      {%- if restarted_age_s >= 60 %} · {{ restarted_age_s // 60 }}m ago{% elif restarted_age_s >= 5 %} · {{ restarted_age_s }}s ago{% endif -%}
+    </span>
+    {% endif %}
+  </div>
+</div>

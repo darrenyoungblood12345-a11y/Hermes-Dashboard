@@ -1,0 +1,26 @@
+{# What a send to Hermes here answers with (board_send.board_card_send_action)
+   while its chat hasn't sent Hermes the card yet (card_send.SendResult.pending):
+   nothing is marked, the card stays held, and the send finishes on its own
+   (card_send._follow_here): once Hermes takes it the card is marked sent, as
+   any send is, and if the chat ends first the card is free again and the
+   Board's note says why. The Board's own refresh shows which. Back to the
+   card loads its dialog, at its send button. #}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="board-sent-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-sent-heading" class="title-lg">Still starting</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <p class="board-sent-what" id="board-send-pending">{{ who }} is still starting its chat for “{{ card.title }}”.</p>
+    <p class="muted fine-print board-sent-what">The card isn't marked sent yet. The Board shows it once Hermes has
+      it, or says so if Hermes couldn't start.</p>
+    <div class="board-card-actions">
+      <button class="btn btn-primary" type="button" id="board-sent-back" autofocus
+              hx-get="/partials/board/cards/{{ card.id }}?focus=send" hx-target="#board-modal" hx-swap="innerHTML"
+              hx-sync="this:drop">Back to the card</button>
+      <button class="btn" type="button" id="board-sent-close" @click="close()">Close</button>
+    </div>
+  </div>
+</div>

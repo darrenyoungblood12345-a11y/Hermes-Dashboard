@@ -1,0 +1,40 @@
+{# The Board's columns (#sec-board, board.html). Every control here names
+   its own target, swap and sync: htmx would otherwise hand a button the
+   section's (the refresh's) own.
+   The note of the last action stays through the refreshes for a while, but
+   only the action's own response (announce) carries the live role: a screen
+   reader would re-read it at every refresh. After an archive or a delete
+   focus goes to it, since the card it was on is gone.
+   Each card's ids are the same in every column, so keyboard focus stays on
+   a card through a refresh. #}
+<div id="board-title" class="sr-only" tabindex="-1" data-focus-fallback>Board columns</div>
+{% if note %}
+<div id="board-note" class="badge {{ 'badge-green' if note.ok else 'badge-red' }} board-note"
+     {%- if announce %} role="{{ 'status' if note.ok else 'alert' }}"{% endif %}
+     {%- if focus_note %} tabindex="-1" autofocus{% endif %}>{{ note.message }}</div>
+{% endif %}
+{# On a phone the columns stack: these jump to one. #}
+<nav class="board-jump" aria-label="Columns">
+  {% for column in columns %}<a class="btn" href="#board-col-{{ column.status }}">{{ column.label }} · {{ column.total }}</a>{% endfor %}
+</nav>
+<div class="board-cols">
+  {% for column in columns %}
+  <section class="board-col" id="board-col-{{ column.status }}" data-board-col="{{ column.status }}"
+           aria-labelledby="board-col-{{ column.status }}-title">
+    <h2 class="card-title board-col-head" id="board-col-{{ column.status }}-title">{{ column.label }} <span class="muted">· {{ column.total }}</span></h2>
+    <div class="board-col-cards">
+      {% for card in column.cards %}
+      {% include "partials/board_card.html" %}
+      {% else %}
+      <p class="muted board-col-empty">{{ empty[column.status] }}</p>
+      {% endfor %}
+      {% if column.next %}{% with next = column.next %}{% include "partials/board_show_more.html" %}{% endwith %}{% endif %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% if archived_count %}
+<p class="muted fine-print board-archived-count"><a href="#board-archive">{{ archived_count }} archived</a></p>
+{% endif %}
+{% if close_modal %}<div id="board-modal" hx-swap-oob="innerHTML"></div>{% endif %}
+{% if fresh_head %}{% with oob = true %}{% include "partials/board_head.html" %}{% endwith %}{% endif %}

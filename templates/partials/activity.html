@@ -1,0 +1,59 @@
+{% if not append %}
+<div class="card">
+  <h2 class="card-title">Activity — All Agents</h2>
+  {# No hx-sync (it is inherited, so nothing here has one): a click never
+     aborts an earlier, slower request, since htmx 1.9 logs every abort as
+     console errors. chat.js remembers the last data-pick button htmx sent
+     and drops the response of any other, so the last click wins whatever
+     order the responses arrive in. settle:0ms readies the new buttons as
+     they swap in; htmx's default 20 ms settle left them deaf to a quick next
+     click. The ids let htmx put focus back on the clicked button after the
+     swap. #}
+  <div class="btn-group" style="margin-bottom: 10px;">
+    {% for key, label, filter in [
+      ("all", "All", ""),
+      ("conversations", "Conversations", "conversation"),
+      ("cron", "Cron", "cron_run"),
+      ("changes", "Changes", "memory_change,skill_change,project_change"),
+    ] %}
+    <button id="activity-filter-{{ key }}" class="btn {{ 'active' if types == filter else '' }}"
+            aria-pressed="{{ 'true' if types == filter else 'false' }}" data-pick
+            hx-get="/partials/activity{{ '?types=' ~ filter if filter else '' }}"
+            hx-target="#sec-activity" hx-swap="innerHTML settle:0ms">{{ label }}</button>
+    {% endfor %}
+  </div>
+  <div class="feed" id="activity-feed">
+{% endif %}
+    {% if sessions_error and not append %}
+    {# state.db is there but can't be read: say so, not "Nothing here yet." #}
+    <div class="badge badge-red" style="align-self: flex-start; margin-bottom: 8px;">Couldn't read conversations from state.db: {{ sessions_error }}</div>
+    {% elif not items and not append %}
+    <div class="muted" style="padding: 8px;">Nothing here yet.</div>
+    {% endif %}
+    {% for item in items %}
+    <div class="feed-item">
+      <span class="feed-time">{{ item.ts[:16] | replace("T", " ") }}</span>
+      <span class="feed-tag">{{ item.icon }}</span>
+      {# Whose event, once there is more than one agent: beside the type
+         tag, never inside .feed-text (its two lines are the title and detail). #}
+      {% if item.agent_tag %}<span class="agent-tag">{{ item.agent_tag }}</span>{% endif %}
+      {# .feed-text: on a wide Home the detail sits at the row's right edge
+         (app.css); elsewhere it is under the title. #}
+      <div class="feed-text">
+        <div>{{ item.title }}</div>
+        {% if item.detail %}<div class="muted fine-print">{{ item.detail }}</div>{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+    {% if next_cursor %}
+    {# "revealed" only re-checks on window scroll; this sentinel lives inside
+       .feed's own scroll box, so it needs an IntersectionObserver trigger. #}
+    <div hx-get="/partials/activity?cursor={{ next_cursor | urlencode }}&types={{ types }}"
+         hx-trigger="intersect once" hx-swap="outerHTML" class="muted" style="padding: 8px;">
+      Loading more…
+    </div>
+    {% endif %}
+{% if not append %}
+  </div>
+</div>
+{% endif %}

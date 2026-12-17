@@ -1,0 +1,40 @@
+{# Past sessions, for the side list (this request's target) and the phone's list
+   (out-of-band below): one request fills both. #}
+{% macro session_list() %}
+{# data-opens-chat: on phones, picking one closes the "Past sessions" list (chat.js). #}
+<button type="button" class="btn" style="margin-bottom: 8px;" onclick="window.startNewChat()" data-opens-chat>
+  + New chat
+</button>
+{# hx-sync: a double-click opens the session once, not twice in a row. Each row has its
+   own slot, so a pick never aborts another row's load: chat.js swaps in only the
+   session picked last, and none picked before "+ New chat", "/new" or a plan.
+   chat.js marks the row of the session on screen (is-open, aria-current) by data-session-id. #}
+{# The dot and its words say what the chat is doing (running, needs approval,
+   queued, active in another surface) or that it has a reply not seen yet:
+   chat.js pollSessionStates fills them in, and keeps them current. #}
+{% for s in sessions %}
+<div class="sess" title="{{ s.title }}" role="button" tabindex="0" data-opens-chat data-session-id="{{ s.id }}"
+     hx-get="/partials/chat/session/{{ s.id }}" hx-target="#chat-msgs" hx-swap="innerHTML"
+     hx-sync="this:drop">
+  <span class="sess-dot" aria-hidden="true"></span><span class="sr-only" data-sess-state-text></span>
+  {{ s.title }}
+  {# sess-keep: the line wraps between its parts, not inside "view only" or "5 msgs" (app.css). #}
+  <time>{{ s.when }} · {{ s.source }}{% if not s.resumable %} · <span class="sess-keep">view only</span>{% endif %} · <span class="sess-keep">{{ s.message_count }} msg{{ '' if s.message_count == 1 else 's' }}</span></time>
+</div>
+{% else %}
+<div class="muted fine-print">{% if query %}No chats match “{{ query }}”.{% else %}No past sessions yet.{% endif %}</div>
+{% endfor %}
+{# The next page: the whole list again, this many longer (the search kept), so a
+   refresh keeps showing as many. Queued behind any list load in flight. #}
+{% if has_more %}
+<button type="button" class="btn sess-more" hx-get="/partials/chat/sessions" hx-vals='{"limit": {{ next_limit }}}'
+        hx-include="#chat-sessions-q" hx-target="#chat-sessions" hx-swap="innerHTML"
+        hx-sync="#chat-sessions:queue last">Show older chats</button>
+{% endif %}
+{% endmacro %}
+{{ session_list() }}
+{# What the lists showed as they were rendered (chat.js listOutOfDate): their list_key,
+   empty for a search's results, and the chats busy then. #}
+<span hidden id="chat-sessions-rendered" data-list-key="{{ list_key }}" data-busy="{{ busy | join(' ') }}" hx-swap-oob="true"></span>
+<input type="hidden" id="chat-sessions-limit" name="limit" value="{{ limit }}" hx-swap-oob="true">
+<div id="chat-sessions-mobile" hx-swap-oob="innerHTML">{{ session_list() }}</div>

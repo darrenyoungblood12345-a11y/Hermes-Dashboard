@@ -1,0 +1,9 @@
+{# In the Edit form's .form-error (actions.py board_card_update): the card was
+   edited after the form was opened, or the form is from before revisions.
+   Nothing was saved and the form keeps what was typed; the button loads the
+   card as it is now in its place, as Back does, so the draft goes only if
+   the user takes it. A GET from inside the form sends none of its fields. #}
+{% include "partials/form_error.html" %}
+<button class="btn" type="button" id="board-edit-latest"
+        hx-get="/partials/board/cards/{{ card_id }}/edit" hx-target="#board-modal" hx-swap="innerHTML"
+        hx-sync="this:drop">Load the latest version</button>

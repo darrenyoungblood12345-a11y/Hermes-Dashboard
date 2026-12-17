@@ -1,0 +1,18 @@
+{# Which Hermes agent the page shows, when there is more than one
+   (app/agents.py): plain links, so the choice is the page's address and
+   nothing else remembers it. The one shown is not a link: pressing it would
+   reload the page under a half-typed message. #}
+{% if agents is defined and agents | length > 1 %}
+<nav class="agent-bar" aria-label="Hermes agent">
+  <div class="btn-group">
+    {% for a in agents %}
+    {% if a.id == agent.id %}
+    <span id="agent-tab-{{ a.id }}" class="btn active" aria-current="true">{{ a.label }}</span>
+    {% else %}
+    <a id="agent-tab-{{ a.id }}" class="btn" href="/hermes{{ agent_q(a, '?') }}">{{ a.label }}</a>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% if agent.read_only %}<span class="muted fine-print">View only · this agent runs on {{ agent.place }}</span>{% endif %}
+</nav>
+{% endif %}

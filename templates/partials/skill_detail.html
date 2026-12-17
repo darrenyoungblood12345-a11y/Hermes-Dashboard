@@ -1,0 +1,29 @@
+{% if detail %}
+{# See static/js/modal.js: ✕, a backdrop click and Esc close it, focus moves
+   into the dialog on open, Tab and Shift+Tab stay inside it, and focus goes
+   back to the card that opened it (partials/skills_results.html) on close.
+   The card is found by id, not as the element focused while this loads: a
+   second load (a double-click) replaced a focused dialog, and so returned
+   focus to <body>. The header sticks to the top of the scrolling .modal so
+   ✕ stays in reach; its negative margin/top cancel the modal's padding
+   (20px, or 14px on narrow screens) so text never shows above it. #}
+<div x-data='modal(true, {{ ("skill-card-" ~ mode ~ "-" ~ path) | tojson }})'
+     x-show="open" class="modal-backdrop" @click.self="close()"
+     @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-label="{{ detail.name }}" tabindex="-1" style="outline: none;">
+    <div style="position: sticky; top: -20px; z-index: 1; margin-top: -20px; padding: 20px 0 10px; margin-bottom: 10px; background: var(--surface); display:flex; justify-content:space-between; align-items:center; gap: 10px;">
+      <div>
+        <strong class="title-lg">{{ detail.name }}</strong>
+        <span class="badge badge-muted" style="margin-left: 8px;">{{ detail.category }}</span>
+      </div>
+      <button class="btn" @click="close()" aria-label="Close">✕</button>
+    </div>
+    {% if detail.references %}
+    <div class="muted" style="margin-bottom: 10px;">References: {{ detail.references | join(", ") }}</div>
+    {% endif %}
+    <div class="markdown-body">{{ detail.rendered_html | safe }}</div>
+  </div>
+</div>
+{% else %}
+<div class="muted">Skill not found.</div>
+{% endif %}

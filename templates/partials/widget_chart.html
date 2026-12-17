@@ -1,0 +1,53 @@
+{% macro fmt_price(p) -%}
+{%- if p is none -%}—{%- elif p < 1 -%}${{ "%.4f" | format(p) }}{%- elif p < 100 -%}${{ "%.2f" | format(p) }}{%- else -%}${{ "{:,.0f}".format(p) }}{%- endif -%}
+{%- endmacro %}
+{% set colors = {"pearl": "var(--accent)", "bitcoin": "#f7931a"} %}
+<div class="widget-chart-legend">
+  {% for a in assets %}
+  <div class="widget-chart-asset">
+    <span class="chart-dot" style="background: {{ colors.get(a.key, 'var(--text-muted)') }};"></span>
+    <span>{{ a.label }}</span>
+    {% if a.ok %}
+    <span class="mono">{{ fmt_price(a.price) }}</span>
+    <span class="badge {{ 'badge-muted' if a.change_pct >= 0 else 'badge-red' }}">{{ "%+.1f" | format(a.change_pct) }}%</span>
+    {% if a.stale %}
+    <span class="badge badge-yellow" title="Live price fetch failed; showing the last data, fetched at {{ a.updated }}.">stale · {{ a.updated }}</span>
+    {% endif %}
+    {% else %}
+    <span class="badge badge-red">Unavailable</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% if assets | selectattr("ok") | list %}
+<svg viewBox="0 0 300 72" preserveAspectRatio="none" class="chart-svg" role="img"
+     aria-label="Price chart, {{ days }} day range">
+  {% for a in assets if a.ok %}
+  <polyline points="{{ a.points }}" fill="none"
+            stroke="{{ colors.get(a.key, 'var(--text-muted)') }}"
+            stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+  {% endfor %}
+</svg>
+<div class="muted chart-note">Lines normalized per asset (shape comparison, not shared scale).</div>
+{% endif %}
+{# The range clicked last is the one shown (a slow cold 90D used to land
+   after a quick 1D): chat.js remembers the last data-pick button on the
+   .widget-chart, which outlives the swap, and drops a response for any other
+   range or for the widget's own load. Clicks don't abort each other, which
+   htmx 1.9 logs as console errors. settle:0ms readies the new buttons as
+   they swap in; htmx's default 20 ms settle left them deaf to a quick next
+   click. Stable ids let htmx hand focus back to the clicked button. The
+   range picked (data-days) is asked for again when the card is re-rendered
+   (static/js/project-card.js). #}
+<div class="btn-group" style="margin-top: 6px;">
+  {% for r in ranges %}
+  <button id="chart-range-{{ slug }}-{{ widget.id }}-{{ r }}" class="btn {{ 'active' if r == days }}"
+          aria-pressed="{{ 'true' if r == days else 'false' }}" data-pick data-days="{{ r }}"
+          hx-get="/partials/projects/{{ slug }}/widgets/{{ widget.id }}/chart?days={{ r }}"
+          hx-target="closest .widget-chart" hx-swap="innerHTML settle:0ms">{{ r }}D</button>
+  {% endfor %}
+</div>
+<div class="muted widget-source">
+  {%- set sources = assets | selectattr("ok") | map(attribute="source") | unique | list -%}
+  {% if sources %}{{ sources | join(" + ") }}{% if updated %} · updated {{ updated }}{% endif %}{% if assets | selectattr("stale") | list %} · live fetch failed, showing the last data{% endif %}{% else %}Could not fetch live price data.{% endif %}
+</div>

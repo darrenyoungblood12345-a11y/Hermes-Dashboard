@@ -1,0 +1,32 @@
+{# One card in a column (partials/board.html). Its title opens the dialog
+   (board_card_detail.html) in #board-modal. The move buttons are how a card
+   changes column from the keyboard and on a phone; a drag (static/js/board.js)
+   clicks the one for the column it was dropped on, so both are one request. #}
+<article class="card board-card" id="board-card-{{ card.id }}" data-board-card="{{ card.id }}" data-status="{{ card.status }}">
+  <div class="board-card-who">
+    <span class="sr-only">From {{ card.from.label }}, for {{ card.for.label }}</span>
+    <span class="agent-tag" aria-hidden="true">{{ card.from.tag }}</span>
+    <span class="muted" aria-hidden="true">→</span>
+    <span class="agent-tag" aria-hidden="true">{{ card.for.tag }}</span>
+    {% if card.priority == "high" %}<span class="badge badge-yellow">high</span>{% elif card.priority == "low" %}<span class="badge badge-muted">low</span>{% endif %}
+    {% if card.unlisted %}<span class="badge badge-muted">unlisted: {{ card.unlisted | join(", ") }}</span>{% endif %}
+  </div>
+  <button type="button" class="board-card-open" id="board-card-{{ card.id }}-open" aria-haspopup="dialog"{{ " autofocus" if focus_card == card.id }}
+          hx-get="/partials/board/cards/{{ card.id }}" hx-target="#board-modal" hx-swap="innerHTML" hx-sync="this:drop">{{ card.title }}</button>
+  {% if card.next_text %}<p class="muted board-card-next">{{ card.next_text | shorten(140) }}</p>{% endif %}
+  <div class="muted fine-print board-card-meta">
+    {% if card.repo %}<span class="mono">{{ card.repo }}{% if card.branch %}@{{ card.branch }}{% endif %}</span>{% endif %}
+    {% if card.claimer %}<span>{{ card.claimer.label }} {{ "finished it" if card.status == "done" else ("have it" if card.claimer.id == "you" else "has it") }}</span>{% endif %}
+    {% if card.comment_count %}<span>{{ card.comment_count }} comment{{ "" if card.comment_count == 1 else "s" }}</span>{% endif %}
+    <span>{{ card.age }}</span>
+  </div>
+  <div class="board-card-actions">
+    {% for move in card.moves %}
+    <button type="button" class="btn" id="board-card-{{ card.id }}-to-{{ move.status }}" data-move-to="{{ move.status }}"
+            hx-post="/actions/board/cards/{{ card.id }}/move" hx-vals='{{ {"status": move.status, "view": "board"} | tojson }}'
+            hx-target="#sec-board" hx-swap="innerHTML" hx-sync="#sec-board:drop"
+            aria-label="Move “{{ card.title }}” to {{ move.label }}">→ {{ move.label }}</button>
+    {% endfor %}
+  </div>
+  <div data-action-error></div>
+</article>

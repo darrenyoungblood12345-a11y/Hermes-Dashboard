@@ -1,0 +1,55 @@
+{# A card's Send step (board_send.board_card_send) while an earlier send of
+   it may have started: its row is 'unknown' (board.mark_send_unknown), and
+   nothing said whether it did. No new send is offered: it says where that
+   send went and when, and offers Check again, which asks that very agent
+   what that send did, under its own key, and starts nothing
+   (card_send.check_send), when this device can ask it, and It didn't
+   start, which the user confirms, as Delete is, and which frees the card
+   to be sent again (board.drop_send). Each answers in place of this
+   dialog: a check that finds the send started, the Sent view; one that
+   finds it never started, the Send step afresh, saying so. A check refused
+   or still without an answer is said in the form's .form-error. Back loads
+   the card's dialog. #}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="board-send-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-send-heading" class="title-lg board-dialog-title">Send “{{ card.title }}”</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <form class="board-send-form" hx-post="/actions/board/cards/{{ card.id }}/send/check"
+          hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="this:drop">
+      <input type="hidden" name="send_key" value="{{ send_key }}">
+      <p class="board-sent-what" id="board-send-unknown">This card was sent to {{ who }} {{ ago }}, and it may have
+        started there: no answer said whether it did.</p>
+      {% if detail %}<p class="muted fine-print board-sent-what">The last answer: {{ detail }}</p>{% endif %}
+      <p class="muted fine-print board-sent-what">
+        {%- if why_not %}{{ why_not }} Look there, and if it didn't start, say so to send the card again.
+        {%- else %}Check again asks {{ who }} what that send did, and starts nothing. If it can't tell, look there,
+          and if it didn't start, say so to send the card again.
+        {%- endif -%}
+      </p>
+      <div class="form-error" role="alert"></div>
+      {% if operator_needed %}
+      <p class="muted fine-print">Sign in as the operator on the Board to check or send a card.</p>
+      {% endif %}
+      <div class="board-card-actions">
+        {% if not operator_needed %}
+        {% if not why_not %}
+        <button class="btn btn-primary" type="submit" id="board-send-check" autofocus>Check again</button>
+        {% endif %}
+        {# Its own target: inside the form it would inherit the form's. #}
+        <button class="btn btn-danger" type="button" id="board-send-dismiss"
+                hx-post="/actions/board/cards/{{ card.id }}/send/dismiss"
+                hx-confirm="Say that {{ who }} didn't start “{{ card.title }}”? The card can then be sent again, and if it did start, it runs twice."
+                hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="closest form:drop"
+                {{- " autofocus" if why_not }}>It didn't start</button>
+        {% endif %}
+        <button class="btn" type="button" id="board-send-back"{{ " autofocus" if operator_needed }}
+                hx-get="/partials/board/cards/{{ card.id }}?focus=send" hx-target="#board-modal" hx-swap="innerHTML"
+                hx-sync="closest form:drop">Back</button>
+      </div>
+    </form>
+  </div>
+</div>

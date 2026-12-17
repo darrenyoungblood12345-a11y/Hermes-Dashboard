@@ -1,0 +1,16 @@
+{# A file in ~/.hermes/projects that can't be opened here, read-only on
+   /projects (projects.unreadable_entry): its frontmatter can't be read, or
+   its name isn't a slug (misnamed). It says what is wrong instead of being
+   left out, which looked as if the project had been deleted. An action on a
+   card whose file broke since puts this in the card's place, with focus on
+   the message (focus_error, partials_projects.render_project_unreadable).
+   A misnamed file has no slug to name the card by (data-project), so Quick
+   create's new card goes in before the next card that has one. #}
+<div class="card project-card"{% if not p.misnamed %} id="proj-toggle-{{ p.slug }}" data-project="{{ p.slug }}"{% endif %}
+     role="group" aria-label="{{ p.file }}" tabindex="-1" style="cursor: auto;">
+  <div class="project-card-head">
+    <strong style="min-width: 0; overflow-wrap: anywhere;">{{ p.file }}</strong>
+    <span class="badge badge-red" style="flex-shrink: 0; white-space: nowrap;">{{ "can't open" if p.misnamed else "can't read" }}</span>
+  </div>
+  <div class="muted project-desc" style="overflow-wrap: anywhere;" tabindex="-1"{{ " autofocus" if focus_error }}>{{ p.error }}</div>
+</div>

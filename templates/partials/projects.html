@@ -1,0 +1,133 @@
+{% from "components/macros.html" import progress_bar, status_badge_class %}
+{# /hermes?new_project=plan (the "Plan with Hermes →" link on /projects)
+   loads the New Project modal open, at its goal; "+ New Project" still opens
+   it at the name. It opens once: the parameter leaves the address, so a
+   reload or Back doesn't open it again. Closing it focuses "+ New Project",
+   looked up by id (static/js/modal.js). #}
+<div class="card"{% if plan_project %} x-data="modal(true, 'new-project-full', '[name=goal]')"
+     x-init="const url = new URL(location.href); url.searchParams.delete('new_project'); history.replaceState(history.state, '', url)"
+     {%- else %} x-data="modal()"{% endif %}
+     {#- The line beside the title of the Hermes page's fold (fold.js). #}
+     {%- if scope == "full" %}{% set blocked = projects | selectattr("status", "equalto", "blocked") | list | length %}
+     data-fold-summary-text="{{ projects | length }} project{{ "" if projects | length == 1 else "s" }}{{ " · " ~ blocked ~ " blocked" if blocked }}"{% endif %}>
+  <h2 class="card-title">Projects</h2>
+  {# The outcome of an action on the list (Save plan from chat, Quick create,
+     Delete): an error is an alert, a saved plan or created project names the
+     project it made, since its new row lands wherever its name sorts. #}
+  {% if action_error %}
+  <div class="badge badge-red" role="alert" style="margin-bottom: 8px;">{{ action_error }}</div>
+  {% elif saved %}
+  <div class="badge badge-green" role="status" style="margin-bottom: 8px;">Saved “{{ saved }}”</div>
+  {% elif created %}
+  <div class="badge badge-green" role="status" style="margin-bottom: 8px;">Created “{{ created }}”</div>
+  {% endif %}
+  {% if scope == "full" %}
+  {# The id keeps focus on "Save plan from chat" across the swap of this
+     section (htmx refocuses the element with the focused one's id). #}
+  <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+    <button class="btn btn-primary" id="new-project-full" @click="show($el)">+ New Project</button>
+    <button class="btn" id="save-plan-from-chat" hx-post="/actions/projects/save-from-chat" hx-include="#chat-session-id"
+            hx-target="#sec-projects-full" hx-swap="innerHTML"
+            title="After a planning chat, saves the ```project block from Hermes' latest reply">
+      Save plan from chat
+    </button>
+  </div>
+  {# The New Project modal: see static/js/modal.js and projects_page.html.
+     The fields' maxlength matches the server's (services/projects.py
+     PROJECT_NAME_MAX, PROJECT_DESCRIPTION_MAX). A created project's row takes
+     focus (actions.py project_create).
+     "Plan with Hermes" starts a new chat in #chat-msgs, above this section.
+     Only once its turn is there does the modal close: focus moves on to the
+     chat box, where the user answers Hermes' questions, the form forgets the
+     goal, the chat drops the hidden context and badge of a project opened
+     earlier (/hermes?project=…), which would otherwise ride along with the
+     planning chat's follow-ups, and the page scrolls up to the new turn.
+     A blank goal is refused in the form's .form-error, with the modal still
+     open, and hx-sync drops a second click while the first is on its way:
+     each would start a paid planning run. #}
+  <div x-show="open" x-cloak class="modal-backdrop" @click.self="close()"
+       @keydown.escape="close()" @keydown.tab="trap($event)">
+    <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="new-project-title-{{ scope }}"
+         tabindex="-1" style="max-width: 520px; outline: none;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+        <h2 class="card-title" id="new-project-title-{{ scope }}" style="margin-bottom: 0;">New project</h2>
+        <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+      </div>
+      <p class="muted">Quick create, or describe a goal and plan it together with Hermes in the chat box.</p>
+      <form hx-post="/actions/projects/create" hx-target="#sec-projects-full" hx-swap="innerHTML"
+            style="margin-bottom: 16px;">
+        <input type="text" name="name" placeholder="Project name" aria-label="Project name" required
+               maxlength="60" data-modal-focus style="margin-bottom: 8px;">
+        <input type="text" name="description" placeholder="One-line description (optional)"
+               aria-label="One-line description (optional)" maxlength="200" style="margin-bottom: 8px;">
+        <div class="form-error" role="alert"></div>
+        <button class="btn" type="submit">Quick create</button>
+      </form>
+      <form hx-post="/actions/projects/start-flow" hx-target="#chat-msgs" hx-swap="beforeend"
+            hx-sync="this:drop"
+            hx-on::after-request="if (!event.detail.successful || event.detail.target.id !== 'chat-msgs') return;
+              this.reset();
+              document.getElementById('chat-project-context').value = '';
+              document.getElementById('chat-project-badge').hidden = true;
+              var msgs = document.getElementById('chat-msgs');
+              msgs.scrollTop = msgs.scrollHeight;
+              msgs.scrollIntoView({ block: 'center' });
+              Alpine.$data(this).close(document.querySelector('form.chat-input [name=text]'));">
+        <textarea name="goal" placeholder="Describe your goal — Hermes will ask questions and draft the plan…" required
+                  aria-label="Project goal" rows="3" style="margin-bottom: 8px;"></textarea>
+        <div class="form-error" role="alert"></div>
+        <button class="btn btn-primary" type="submit">Plan with Hermes</button>
+        <span class="muted" style="margin-left: 6px;">continues in the Hermes Chat above</span>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+  {# A task toggle in the project modal swaps only its own row in the modal and
+     sends HX-Trigger: projects-changed (actions.py project_task_toggle). This
+     re-fetches the list and swaps in just its rows, so the modal open in
+     #project-detail-{{ scope }} stays put. Quick toggles queue the latest
+     refresh behind the one in flight (aborting it would log htmx:sendAbort). #}
+  <div hidden hx-get="/partials/projects?scope={{ scope }}" hx-trigger="projects-changed from:body"
+       hx-select="#project-rows-{{ scope }}" hx-target="#project-rows-{{ scope }}" hx-swap="outerHTML"
+       hx-sync="this:queue last"></div>
+  {# Each row's id is where focus returns when its modal closes, after the
+     refresh above has replaced the row (project_detail.html); the list itself
+     takes focus when the closed modal's project is gone. Delete project in
+     the modal re-renders this card: focus goes to the next row, or after the
+     last one to the list (actions.py project_delete). The status badge keeps
+     its size next to a long name, which wraps instead. #}
+  <div id="project-rows-{{ scope }}" tabindex="-1"{{ " autofocus" if focus_list }}>
+    {% if not projects %}
+    <div class="muted">No projects yet.{{ " Use “+ New Project” to create one." if scope == "full" else "" }}</div>
+    {% else %}
+    {% for p in projects %}
+    {% if p.unreadable %}
+    {# A file that can't be opened here (projects.unreadable_entry): listed
+       read-only, saying what is wrong, not left out as if deleted. #}
+    <div style="padding: 10px 0; border-bottom: 1px solid var(--border);">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <strong style="min-width: 0; overflow-wrap: anywhere;">{{ p.file }}</strong>
+        <span class="badge badge-red" style="flex-shrink: 0; white-space: nowrap;">{{ "can't open" if p.misnamed else "can't read" }}</span>
+      </div>
+      <div class="muted" style="overflow-wrap: anywhere;">{{ p.error }}</div>
+    </div>
+    {% else %}
+    <div id="project-row-{{ scope }}-{{ p.slug }}"
+         style="padding: 10px 0; border-bottom: 1px solid var(--border); cursor: pointer;"
+         role="button" tabindex="0"{{ " autofocus" if p.slug == focus_project }}
+         hx-get="/partials/projects/{{ p.slug }}?scope={{ scope }}" hx-target="#project-detail-{{ scope }}" hx-swap="innerHTML">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <strong style="min-width: 0; overflow-wrap: anywhere;">{{ p.name }}</strong>
+        <span class="badge {{ status_badge_class(p.status) }}"
+              style="flex-shrink: 0; white-space: nowrap;">{{ p.status | replace("_", " ") }}</span>
+      </div>
+      {% if scope == "full" and p.description %}<div class="muted">{{ p.description }}</div>{% endif %}
+      <div style="margin: 6px 0;">{{ progress_bar(p.progress_pct, {'blocked': 'red', 'at_risk': 'yellow'}.get(p.status, 'green')) }}</div>
+      <div class="muted">{{ p.progress_pct }}%{% if p.next_milestone %} · next: {{ p.next_milestone }}{% endif %}</div>
+    </div>
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+  </div>
+  <div id="project-detail-{{ scope }}"></div>
+</div>

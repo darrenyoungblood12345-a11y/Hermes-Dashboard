@@ -1,0 +1,90 @@
+{# The fields of a card, for New card (card is none) and Edit. `prefix`
+   starts each field's id: a field keeps focus across a swap by its id, and
+   the two forms can be on the page together. Who the card is from and for
+   are fields named from_agent and for_agent, never "agent". #}
+{% set from_id = card.from_agent if card else you %}
+{% set for_id = card.for_agent if card else anyone %}
+{% set known = people | map(attribute="id") | list %}
+<label class="field-label" for="{{ prefix }}-title">Title</label>
+<input type="text" id="{{ prefix }}-title" name="title" value="{{ card.title if card else '' }}"
+       placeholder="Fix the repo-scan findings" required maxlength="140" data-modal-focus>
+<div class="board-fields-2">
+  <div>
+    <label class="field-label" for="{{ prefix }}-from">From</label>
+    <select id="{{ prefix }}-from" name="from_agent">
+      {% for person in people %}<option value="{{ person.id }}"{{ " selected" if person.id == from_id }}>{{ person.label }}</option>{% endfor %}
+      {% if from_id not in known %}<option value="{{ from_id }}" selected>{{ from_id }} (unlisted)</option>{% endif %}
+    </select>
+  </div>
+  <div>
+    <label class="field-label" for="{{ prefix }}-for">For</label>
+    <select id="{{ prefix }}-for" name="for_agent">
+      <option value="{{ anyone }}"{{ " selected" if for_id == anyone }}>Anyone</option>
+      {% for person in people %}<option value="{{ person.id }}"{{ " selected" if person.id == for_id }}>{{ person.label }}</option>{% endfor %}
+      {% if for_id != anyone and for_id not in known %}<option value="{{ for_id }}" selected>{{ for_id }} (unlisted)</option>{% endif %}
+    </select>
+  </div>
+</div>
+<label class="field-label" for="{{ prefix }}-done">What was done</label>
+<textarea id="{{ prefix }}-done" name="done_md" rows="4" maxlength="20000"
+          placeholder="Scanned the repo, fixed 2 of 6 findings on the branch below">{{ card.done_md if card else '' }}</textarea>
+<label class="field-label" for="{{ prefix }}-next">What is next</label>
+<textarea id="{{ prefix }}-next" name="next_md" rows="4" maxlength="20000"
+          placeholder="Fix the other 4, run the tests, open a PR">{{ card.next_md if card else '' }}</textarea>
+<div class="board-fields-2">
+  <div>
+    <label class="field-label" for="{{ prefix }}-priority">Priority</label>
+    <select id="{{ prefix }}-priority" name="priority">
+      {% for priority in priorities %}<option value="{{ priority }}"{{ " selected" if priority == (card.priority if card else "normal") }}>{{ priority | capitalize }}</option>{% endfor %}
+    </select>
+  </div>
+  <div>
+    <label class="field-label" for="{{ prefix }}-project">Project</label>
+    {% set slug = card.project_slug if card else "" %}
+    {# With the projects unread (form_context), the card's own stays picked,
+       so Save keeps it; whether it is still there isn't known. #}
+    <select id="{{ prefix }}-project" name="project_slug"{% if projects_unread %} aria-describedby="{{ prefix }}-project-note"{% endif %}>
+      <option value="">None</option>
+      {% for project in projects %}<option value="{{ project.slug }}"{{ " selected" if project.slug == slug }}>{{ project.name }}</option>{% endfor %}
+      {% if slug and slug not in (projects | map(attribute="slug") | list) %}<option value="{{ slug }}" selected>{{ slug }}{{ "" if projects_unread else " (not found)" }}</option>{% endif %}
+    </select>
+    {% if projects_unread %}<div class="muted fine-print" id="{{ prefix }}-project-note">The projects couldn't be read.</div>{% endif %}
+  </div>
+</div>
+{# Where the work is, if anywhere: five fields most cards leave empty, under
+   one line, so Post card is in view without scrolling. Open when the card
+   has any of them. A closed <details> still sends its fields. #}
+<details class="board-more"{{ " open" if card and (card.repo or card.branch or card.pr_url or card.session_id) }}>
+<summary>Link a repo, pull request or chat <span class="muted">optional</span></summary>
+<div class="board-fields-2">
+  <div>
+    <label class="field-label" for="{{ prefix }}-repo">Repo</label>
+    <input type="text" id="{{ prefix }}-repo" name="repo" value="{{ card.repo if card else '' }}"
+           placeholder="owner/name" maxlength="200">
+  </div>
+  <div>
+    <label class="field-label" for="{{ prefix }}-branch">Branch</label>
+    <input type="text" id="{{ prefix }}-branch" name="branch" value="{{ card.branch if card else '' }}"
+           placeholder="fix/scan-bugs" maxlength="200">
+  </div>
+</div>
+<label class="field-label" for="{{ prefix }}-pr">Pull request link</label>
+<input type="text" id="{{ prefix }}-pr" name="pr_url" value="{{ card.pr_url if card else '' }}"
+       placeholder="https://github.com/owner/name/pull/12" maxlength="500" inputmode="url">
+<div class="board-fields-2">
+  <div>
+    <label class="field-label" for="{{ prefix }}-session">Source chat id</label>
+    <input type="text" id="{{ prefix }}-session" name="session_id" value="{{ card.session_id if card else '' }}"
+           placeholder="The chat or session the work came from" maxlength="200">
+  </div>
+  <div>
+    {% set owner = card.session_agent if card else "" %}
+    <label class="field-label" for="{{ prefix }}-session-agent">Whose chat</label>
+    <select id="{{ prefix }}-session-agent" name="session_agent">
+      <option value="">Same as From</option>
+      {% for person in people %}<option value="{{ person.id }}"{{ " selected" if person.id == owner }}>{{ person.label }}</option>{% endfor %}
+      {% if owner and owner not in known %}<option value="{{ owner }}" selected>{{ owner }} (unlisted)</option>{% endif %}
+    </select>
+  </div>
+</div>
+</details>

@@ -1,0 +1,16 @@
+<div class="row">
+  {# Hermes's count, as the Cost card's All period shows it (sessions_stats.get_stats). #}
+  <div class="card" style="text-align: center;"
+       title="Messages in each session's current transcript, as Hermes's /usage and insights count them: compaction and /undo lower it">
+    <div class="big-number">{{ "{:,}".format(stats.total_messages) }}</div>
+    <div class="muted">Messages</div>
+  </div>
+  <div class="card" style="text-align: center;">
+    <div class="big-number">{{ "{:,}".format(stats.total_sessions) }}</div>
+    <div class="muted">Total Sessions</div>
+  </div>
+  <div class="card" style="text-align: center;">
+    <div class="big-number" style="font-size: 1.3rem;">{{ stats.last_active_human }}</div>
+    <div class="muted">Last Active</div>
+  </div>
+</div>

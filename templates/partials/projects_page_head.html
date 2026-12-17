@@ -1,0 +1,43 @@
+{# The /projects heading with "+ New Project" and the New Project modal: see
+   static/js/modal.js. A rejected name shows its error in the form's
+   .form-error (actions.py _form_error), so the modal stays open with what was
+   typed. A created project's card goes into the grid, with focus, and this
+   comes back fresh out of band (oob), so the modal closes, emptied
+   (partials_projects.render_project_created). hx-sync drops a second Enter
+   while the first is on its way: its "already exists" went to the replaced
+   form, unseen. #}
+<div id="projects-new" x-data="modal()"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="projects-head">
+    <div>
+      <h1 class="page-title">Projects</h1>
+      <div class="muted">Expandable workspaces for your active builds, experiments, calculators, and graphs.</div>
+    </div>
+    <div class="projects-head-actions">
+      <button class="btn btn-primary" id="new-project-page" @click="show($el)">+ New Project</button>
+      {# Opens the New Project modal on Hermes at its goal (partials/projects.html). #}
+      <a class="btn" href="/hermes?new_project=plan" title="Plan a project with Hermes in the chat, then use 'Save plan from chat' there">Plan with Hermes →</a>
+    </div>
+  </div>
+  <div x-show="open" x-cloak class="modal-backdrop" @click.self="close()"
+       @keydown.escape="close()" @keydown.tab="trap($event)">
+    <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="new-project-title-page"
+         tabindex="-1" style="max-width: 520px; outline: none;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+        <h2 class="card-title" id="new-project-title-page" style="margin-bottom: 0;">New project</h2>
+        <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+      </div>
+      <p class="muted">Quick create here, or plan it together with Hermes in the chat on the Hermes tab.</p>
+      <form hx-post="/actions/projects/create" hx-target="#projects-grid-end" hx-swap="beforebegin"
+            hx-sync="this:drop">
+        <input type="hidden" name="view" value="page">
+        <input type="text" name="name" placeholder="Project name" aria-label="Project name" required
+               maxlength="60" data-modal-focus style="margin-bottom: 8px;">
+        <input type="text" name="description" placeholder="One-line description (optional)"
+               aria-label="One-line description (optional)" maxlength="200" style="margin-bottom: 8px;">
+        <div class="form-error" role="alert"></div>
+        <button class="btn btn-primary" type="submit">Quick create</button>
+        <button class="btn" type="button" @click="close()">Cancel</button>
+      </form>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,49 @@
+<div class="card">
+  <h2 class="card-title">Version</h2>
+  {% if action_error %}
+  <div class="badge badge-red version-status" style="margin-bottom: 8px;">{{ action_error }}</div>
+  {% endif %}
+  {% if info.check_error and not action_error %}
+  <div class="badge badge-red version-status" style="margin-bottom: 8px;">{{ info.check_error }}</div>
+  {% endif %}
+  {% if info.version_error %}
+  <div class="big-number" style="font-size: 1.3rem;">Unavailable</div>
+  <div class="badge badge-red" style="margin-top: 6px;">{{ info.version_error }}</div>
+  {% else %}
+  <div class="big-number" style="font-size: 1.3rem;">v{{ info.version }}</div>
+  <div class="muted">{{ info.build }}</div>
+  {% endif %}
+  {% if info.checking %}
+  <div class="badge version-status" style="margin-top: 6px;">Checking for updates …</div>
+  {# Another request is running the check: re-read until it finishes. #}
+  <div hidden hx-get="/partials/version" hx-trigger="every 2s"
+       hx-target="#sec-version" hx-swap="innerHTML" hx-sync="#sec-version:abort"></div>
+  {% elif info.check_result == "available" %}
+  <div class="badge badge-yellow version-status" style="margin-top: 6px;">Update available{% if info.check_detail %}: v{{ info.check_detail }}{% endif %}</div>
+  {% elif info.check_result == "current" %}
+  <div class="badge badge-green version-status" style="margin-top: 6px;">Up to date</div>
+  {% elif info.check_result == "unknown" %}
+  <div class="badge badge-muted version-status" style="margin-top: 6px;">Update status unknown</div>
+  <div class="muted version-status">hermes update --check said: “{{ info.check_detail or "(no output)" }}”</div>
+  {% endif %}
+  {# Shown by CSS instead of the badges above while this card's own check runs
+     (hx-indicator puts .htmx-request on the card). #}
+  {% if not read_only %}<div class="badge version-checking" style="margin-top: 6px;" hidden>Checking for updates …</div>{% endif %}
+  {# The button and the poller above share one request slot on #sec-version:
+     a click aborts a poll in flight, and a poll (or a second click) is dropped
+     while a check runs. That replaces hx-disabled-elt, which blurred the
+     focused button; with the id, htmx hands focus to the new one after every
+     swap, including the poller's. #}
+  {# The check runs this machine's own Hermes: a mirror agent has none here. #}
+  {% if not read_only %}
+  <div style="display: flex; gap: 8px; align-items: center; margin-top: 10px;">
+    <button id="version-check-btn" class="btn" hx-post="/actions/update/check" hx-target="#sec-version" hx-swap="innerHTML"
+            hx-sync="#sec-version:drop" hx-indicator="closest .card"
+            title="Fetch upstream and re-check (installs nothing)">
+      Check for Updates
+    </button>
+    {# The latest check's time, failed or not: the badge above is its outcome. #}
+    {% if info.last_checked %}<span class="muted">checked {{ info.last_checked }}</span>{% endif %}
+  </div>
+  {% endif %}
+</div>

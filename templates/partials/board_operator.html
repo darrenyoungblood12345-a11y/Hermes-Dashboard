@@ -1,0 +1,42 @@
+{# The operator's sign-in (board.html), with Board tokens on only: then the
+   Board is read by anyone, and changed here by the operator only
+   (main.board_actions_are_the_pages). The operator token is sent once, from
+   here; what comes back is a session cookie, never the token
+   (board_tokens.sign_in). A wrong token is said in the form, which keeps what
+   was typed. Outside #sec-board, so a refresh never wipes a token being typed.
+   An action refused for want of the operator reloads this
+   (board-operator-changed): a session that has ended offers the sign-in again.
+   Both forms also post without htmx (method and action): with neither, the
+   browser would send the token in the address, a GET that browser history,
+   the Referer and the access log keep. The answer to such a post sends the
+   browser back to /board (actions.board_sign_in), where a refusal is said
+   here as htmx would have said it (operator.refused). #}
+{% if operator.on %}
+<div id="board-operator" class="card" aria-labelledby="board-operator-title" role="region"
+     hx-get="/partials/board/operator" hx-trigger="board-operator-changed from:body" hx-target="this" hx-swap="outerHTML">
+  {% if operator.signed_in %}
+  <h2 class="card-title" id="board-operator-title">Operator</h2>
+  <form class="board-assign-row" method="post" action="/actions/board/sign-out" hx-post="/actions/board/sign-out"
+        hx-target="#board-operator" hx-swap="outerHTML" hx-sync="this:drop">
+    <span class="muted">Signed in as the operator in this browser.</span>
+    <button class="btn" type="submit" id="board-operator-sign-out">Sign out</button>
+  </form>
+  {% else %}
+  <h2 class="card-title" id="board-operator-title">Operator sign-in</h2>
+  <form method="post" action="/actions/board/sign-in" hx-post="/actions/board/sign-in" hx-target="#board-operator"
+        hx-swap="outerHTML" hx-sync="this:drop">
+    <p class="muted fine-print" id="board-operator-note">Board tokens are on: the Board can be read without signing in, but only the operator can change it here.</p>
+    <label class="sr-only" for="board-operator-token">Operator token</label>
+    <div class="board-assign-row">
+      <input type="password" id="board-operator-token" name="token" placeholder="Operator token"
+             autocomplete="current-password" autocapitalize="off" spellcheck="false" required
+             aria-describedby="board-operator-note">
+      <button class="btn btn-primary" type="submit">Sign in</button>
+    </div>
+    <div class="form-error" role="alert">
+      {%- if operator.refused %}{% with message = operator.refused %}{% include "partials/form_error.html" %}{% endwith %}{% endif -%}
+    </div>
+  </form>
+  {% endif %}
+</div>
+{% endif %}

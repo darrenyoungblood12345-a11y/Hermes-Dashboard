@@ -1,0 +1,96 @@
+{% if owner_turn -%}
+{# A turn Hermes started itself (B13): nobody sent it from here. #}
+<div class="msg owner-turn-note" data-owner-job="{{ job_id }}"><span class="owner-turn-kicker">HERMES</span> started this run on its own: a /goal or /loop continuation, a heartbeat, or a message queued in Hermes.</div>
+{%- else -%}
+{# What was typed, and the files sent with it (chat_files.split_user_message). #}
+{%- set typed, files = text | chat_message -%}
+<div class="msg user"><div class="msg-body mobile-scroll">{{ typed }}</div>{% if files %}{% include "partials/chat_message_files.html" %}{% endif %}</div>
+{%- endif %}
+{# A Daily Overview hand-off token goes with the first accepted send only. #}
+{% if clear_daily_action %}<input type="hidden" id="chat-daily-action" name="daily_action" value="" hx-swap-oob="true">{% endif %}
+{# data-command-turn: a Hermes command answered in its own words (/context), which its history never shows. #}
+<div class="agent-turn" data-stream-url="/chat/stream?job={{ job_id }}"{% if elapsed_ms %} data-elapsed-ms="{{ elapsed_ms }}"{% endif %}{% if reload_history %} data-reload-history{% endif %}{% if command_turn %} data-command-turn{% endif %}{% if owner_turn %} data-owner-turn{% endif %}>
+  {# What a message sent while this chat's run was in progress did (Hermes's busy_input_mode). #}
+  {% if busy_note %}<p class="run-busy-note" data-run-busy-note>{{ busy_note }}</p>{% endif %}
+  <details class="agent-run-panel" data-state="working" open>
+    <summary class="agent-run-summary">
+      <span class="run-state" data-run-state><span class="run-state-dot" data-run-state-icon aria-hidden="true">●</span> <span data-run-state-label>WORKING</span></span>
+      <span class="run-summary-text" data-run-summary>Connecting to Hermes…</span>
+      <span class="run-elapsed" data-run-elapsed>00:00</span>
+    </summary>
+    <div class="agent-run-body">
+      <div class="run-meta-grid" aria-label="Model information">
+        <div><span>MODEL</span><strong data-run-model>resolving…</strong></div>
+        <div><span>PROVIDER</span><strong data-run-provider>resolving…</strong></div>
+        <div><span>REASONING</span><strong data-run-reasoning>—</strong></div>
+        <div><span>SESSION</span><strong data-run-session>new</strong></div>
+        {# How Hermes takes this session's file edits, and how full its context is (chat.js). #}
+        <div><span>EDITS</span><strong data-run-edits>—</strong></div>
+        <div><span>CONTEXT</span><strong data-run-context>—</strong></div>
+      </div>
+      <section class="permission-region" data-permission-region hidden aria-label="Tool approvals">
+        <div class="run-section-heading">
+          <span>APPROVALS</span>
+          {# chat.js: asks only while a card waits on a decision. #}
+          <span data-permission-hint>Choose before Hermes can continue</span>
+        </div>
+        <div class="permission-list" data-permission-list aria-live="assertive" aria-relevant="additions text">
+          <div class="permission-empty" data-permission-empty>No approval requests.</div>
+        </div>
+      </section>
+      {# Hermes's todo list for the run (its plan updates), shown once it sends one. #}
+      <section class="run-plan" data-run-plan hidden aria-label="Plan">
+        <div class="run-section-heading"><span>PLAN</span><span data-run-plan-count></span></div>
+        <ol class="run-plan-list" data-run-plan-list></ol>
+      </section>
+      <div class="run-section-heading">
+        <span>ACTIVITY</span>
+        <span data-tool-count>0 tool calls</span>
+      </div>
+      <div class="tool-timeline mobile-scroll" aria-live="polite">
+        <div class="tool-empty" data-tool-empty><span class="terminal-prompt">›</span> <span data-tool-empty-text>Waiting for Hermes activity…</span></div>
+      </div>
+      {# The model's reasoning as it streams (thought chunks), shown once it sends some. #}
+      <details class="run-thinking" data-run-thinking hidden>
+        <summary class="run-section-heading"><span>THINKING</span><span data-run-thinking-state>live</span></summary>
+        <pre data-run-thinking-text></pre>
+      </details>
+      <div class="run-live-output">
+        <div class="run-section-heading"><span>LIVE OUTPUT</span><span data-output-state>waiting</span></div>
+        <pre data-run-output>Hermes is preparing the run…</pre>
+      </div>
+    </div>
+  </details>
+
+  {# Shown by chat.js while the run streams. Stop ends the run in Hermes (POST
+     /chat/stop), or takes a queued one out of the chat's queue; the stream then
+     says how it ended. #}
+  <div class="run-stop" data-run-stop hidden>
+    <button type="button" class="btn run-stop-btn" data-run-stop-btn><span class="run-stop-icon" aria-hidden="true">■</span> <span data-run-stop-label>Stop</span></button>
+    <span class="muted" data-run-stop-hint>Ends this run in Hermes. Anything it already did stays done.</span>
+  </div>
+
+  {# Shown by chat.js when the run fails, is stopped, or its stream is lost. #}
+  <div class="run-retry" data-run-retry hidden>
+    {# It names the chat it is in, so a turn that failed before it got a session is retried in the chat's session. #}
+    <button type="button" class="btn" hx-post="/chat/retry" hx-vals='{"job_id": "{{ job_id }}"}'
+            hx-include="#chat-session-id"
+            hx-target="#chat-msgs" hx-swap="beforeend" hx-sync="this:drop">Retry</button>
+    <span class="muted">Sends the same message again in this chat.</span>
+  </div>
+
+  <article class="final-response" hidden>
+    <header class="final-response-header mobile-stack">
+      <div>
+        <span class="final-response-kicker">HERMES</span>
+        <strong>FINAL RESPONSE</strong>
+      </div>
+      <div class="final-response-actions">
+        <span class="final-response-meta" data-final-meta></span>
+        <button type="button" class="copy-response-btn" data-copy-response>Copy response</button>
+      </div>
+    </header>
+    <div class="final-response-body markdown-body" data-final-body></div>
+  </article>
+</div>
+{% if reset_session %}{% include "partials/chat_session_reset.html" %}{% endif %}

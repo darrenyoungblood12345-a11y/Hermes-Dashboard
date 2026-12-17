@@ -1,0 +1,55 @@
+{# The links of a command web chat does in Hermes's place (web_chat_commands.py):
+   each row opens its chat here (chat.js openChatSession; the href opens it on a
+   fresh page too), hx-boost off so htmx leaves the click to chat.js. Once it is
+   in, chat.js opens data-auto-open-session (/resume, /branch), starts the
+   data-save-download (/save), shows the chat's queue as data-queue-sync
+   says (/queue edit, /queue move), and does what data-client asks of the
+   browser (/copy, /paste, /image, /timestamps: runBrowserCommand), saying how
+   it went in data-client-status. A view with "poll" is an answer still on its
+   way (/btw: chat_command_poll.html). #}
+<div class="command-view" data-command-view
+     {%- if view.open_session %} data-auto-open-session="{{ view.open_session }}"{% endif %}
+     {%- if view.queue_sync %} data-queue-sync='{{ view.queue_sync | tojson }}'{% endif %}
+     {%- if view.client %} data-client='{{ view.client | tojson }}'{% endif %}>
+  {% for section in view.sections or [] %}
+  {% if section.title %}<h3>{{ section.title }}</h3>{% endif %}
+  {% if section.rows %}
+  {% set list_tag = 'ol' if section.numbered else 'ul' %}
+  <{{ list_tag }} class="command-links">
+    {% for row in section.rows %}
+    <li>
+      {%- if row.session -%}
+      <a href="/hermes?session={{ row.session | urlencode }}" data-open-session="{{ row.session }}" hx-boost="false">{{ row.label }}</a>
+      {%- else -%}
+      <span>{{ row.label }}</span>
+      {%- endif -%}
+      {%- if row.meta %} <span class="muted">— {{ row.meta }}</span>{% endif -%}
+    </li>
+    {% endfor %}
+  </{{ list_tag }}>
+  {% elif section.empty %}
+  <p class="muted">{{ section.empty }}</p>
+  {% endif %}
+  {% endfor %}
+  {% if view.download %}
+  <p class="command-download">
+    <a class="btn" href="{{ view.download.href }}" download="{{ view.download.name }}" data-save-download hx-boost="false">Download {{ view.download.name }}</a>
+  </p>
+  {% endif %}
+  {% if view.client %}
+  {# The browser may refuse a copy, a clipboard read or a file picker that no
+     click asked for: these buttons are the click. "Paste image" shows where the
+     browser lets the page read the clipboard at all. #}
+  {% set client = view.client %}
+  {% if client.get("copy") or client.get("paste") or client.get("pick_file") %}
+  <p class="command-actions">
+    {% if client.get("copy") %}<button type="button" class="btn" data-copy-reply="{{ client.get('copy') }}">Copy reply</button>{% endif %}
+    {% if client.get("paste") %}<button type="button" class="btn" data-paste-image hidden>Paste image</button>{% endif %}
+    {% if client.get("pick_file") %}<button type="button" class="btn" data-pick-file>Choose a file</button>{% endif %}
+  </p>
+  {% endif %}
+  <p class="muted command-client-status" data-client-status role="status"></p>
+  {% endif %}
+  {% if view.poll %}{% with poll=view.poll, poll_label=view.poll_label %}{% include "partials/chat_command_poll.html" %}{% endwith %}{% endif %}
+  {% if view.after_html %}{{ view.after_html | safe }}{% endif %}
+</div>

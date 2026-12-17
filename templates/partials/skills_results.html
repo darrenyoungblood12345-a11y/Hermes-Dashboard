@@ -1,0 +1,17 @@
+{% if count_oob %}<span id="skills-count-{{ mode }}" hx-swap-oob="true">{{ skills | length }}</span>{% endif %}
+<div class="{{ 'grid-wide' if mode == 'full' else 'grid' }} skills-list skills-list-{{ mode }}">
+  {# The modal returns focus to the card by id (partials/skill_detail.html).
+     A click while its modal is still loading is dropped: a double-click
+     loaded the modal twice. #}
+  {% for skill in skills %}
+  <div class="mini-card" id="skill-card-{{ mode }}-{{ skill.path }}" style="cursor: pointer;" role="button" tabindex="0"
+       hx-get="/partials/skills/{{ skill.path }}{{ agent_q(agent, '?') }}" hx-vals='{"mode": "{{ mode }}"}' hx-sync="this:drop"
+       hx-target="#skill-detail-{{ mode }}" hx-swap="innerHTML">
+    <strong>{{ skill.name }}</strong>
+    <div class="muted fine-print">{{ skill.category }}</div>
+    <div class="muted">{{ skill.description | shorten(100) }}</div>
+  </div>
+  {% else %}
+  <div class="muted">{% if q %}No skills match “{{ q }}”.{% else %}No skills installed yet.{% endif %}</div>
+  {% endfor %}
+</div>

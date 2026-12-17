@@ -1,0 +1,20 @@
+{# In place of a /projects or /repos card that swapped itself out, it carries
+   that card's class (card_class, main.py unhandled_error). #}
+<div class="card error-card{% if card_class %} {{ card_class }}{% endif %}" role="alert">
+  <h2 class="card-title">Couldn't load this section</h2>
+  <div class="muted">{{ message }}</div>
+  {% if retry_url %}
+  {# Retry is replaced with the card. Its stable id lets htmx keep keyboard
+     focus on the new Retry when the section fails again; once the section
+     loads, chat.js moves focus to it (data-retry), not to <body>. A target
+     with no id is retried in place: the answer replaces the card itself
+     (main.py unhandled_error). settle:0ms readies what comes back (a chart's
+     ranges, the Memory toggle) at once; htmx's default 20 ms settle left it
+     deaf to a click in that time. In place of a card that swapped itself
+     out, Retry sends that card's headers too: a second failure lost the
+     card class, and a "gone" answer after it found no card to replace. #}
+  <button id="{{ retry_id }}" type="button" class="btn" style="margin-top: 10px;" data-retry
+          hx-get="{{ retry_url }}" hx-target="{{ retry_target }}" hx-swap="{{ retry_swap }} settle:0ms"
+          {%- if card_class %} hx-headers='{"X-Dashboard-Swap": "outerHTML", "X-Dashboard-Card": "{{ card_class }}"}'{% endif %}>Retry</button>
+  {% endif %}
+</div>

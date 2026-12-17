@@ -1,0 +1,24 @@
+{% from "components/macros.html" import agent_switch %}
+{# data-fold-summary-text: the line beside the title of the Hermes page's fold (fold.js). #}
+<div class="card" x-data="{ detail: null }"{% if mode == "full" %} data-fold-summary-text="{{ skills | length }} installed"{% endif %}>
+  {% if switch_agents %}
+  <div class="card-head"><h2 class="card-title">Skills (<span id="skills-count-{{ mode }}">{{ skills | length }}</span>)</h2>{{ agent_switch("skills", "/partials/skills?mode=" ~ mode, "&", "#sec-skills", switch_agents, agent) }}</div>
+  {% else %}
+  <h2 class="card-title">Skills (<span id="skills-count-{{ mode }}">{{ skills | length }}</span>)</h2>
+  {% endif %}
+  {# Searching swaps only the results (and the count, out of band), never the
+     input: re-rendering the field mid-request reverted it to the older query
+     and dropped the debounced request for what was typed meanwhile.
+     "search" fires when the field's built-in clear (×) is used. A failed
+     search (or Retry) swaps in the error card, which carries no count, so the
+     count turns to "?" until a search succeeds again. #}
+  <input type="search" id="skills-q-{{ mode }}" placeholder="Search skills…" name="q" value="{{ q }}"
+         hx-get="/partials/skills?mode={{ mode }}&part=results{{ agent_q(agent) }}" hx-trigger="input changed delay:300ms, search"
+         hx-target="#skills-results-{{ mode }}" hx-swap="innerHTML"
+         style="margin-bottom: 12px;">
+  <div id="skills-results-{{ mode }}"
+       hx-on::after-swap="if (!event.detail.successful) document.getElementById('skills-count-{{ mode }}').textContent = '?'">
+    {% include "partials/skills_results.html" %}
+  </div>
+  <div id="skill-detail-{{ mode }}"></div>
+</div>

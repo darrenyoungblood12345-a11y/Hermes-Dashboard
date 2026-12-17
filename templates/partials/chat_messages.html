@@ -1,0 +1,18 @@
+{% include "partials/chat_history.html" %}
+{# Still running (the page was left mid-run), or queued behind that run: each stream replays its whole turn. #}
+{% for live_turn in live_turns %}
+{% with text=live_turn.text, job_id=live_turn.job_id, elapsed_ms=live_turn.elapsed_ms, owner_turn=live_turn.owner_turn, command_turn=live_turn.command_turn %}{% include "partials/chat_send.html" %}{% endwith %}
+{% endfor %}
+{# Turns Hermes started itself that the history above shows already: chat.js adds none of them again. #}
+{% for job_id in shown_owner_jobs or [] %}<span data-owner-job="{{ job_id }}" hidden></span>{% endfor %}
+{# data-view-only marks the chat as one that shows a session it can't continue (chat.js):
+   its first send clears this transcript, and its Past sessions row is marked open. #}
+{% if view_only_source %}
+<div class="muted fine-print" role="note" data-view-only="{{ viewed_session_id }}">
+  View only: Hermes can't continue this {{ view_only_source }} session from the dashboard. Your next message starts a new chat.
+</div>
+{% endif %}
+<input type="hidden" id="chat-session-id" name="session_id" value="{{ session_id }}" hx-swap-oob="true">
+<input type="hidden" id="chat-project-context" name="project" value="" hx-swap-oob="true">
+<div id="chat-project-badge" hidden hx-swap-oob="true"></div>
+<input type="hidden" id="chat-daily-action" name="daily_action" value="" hx-swap-oob="true">

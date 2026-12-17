@@ -1,0 +1,13 @@
+{# A /btw side question (routers/chat_btw.py): the poll again while Hermes is
+   answering (the command-poll markup chat_command_view.html renders for
+   view.poll, swapped outerHTML), else the answer or why there is none.
+   answer_html / error_html come from app/markdown.py, sanitized. #}
+{% if poll_url %}
+{% with poll=poll_url, poll_label="Hermes is answering the side question…" %}{% include "partials/chat_command_poll.html" %}{% endwith %}
+{% else %}
+<div class="command-btw" role="status">
+  <p class="muted"><em>Side answer — not kept in this chat</em></p>
+  {% if answer_html %}<div class="command-btw-answer">{{ answer_html | safe }}</div>{% endif %}
+  {% if error_html %}<div class="command-btw-error">{{ error_html | safe }}</div>{% endif %}
+</div>
+{% endif %}

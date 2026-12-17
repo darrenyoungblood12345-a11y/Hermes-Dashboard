@@ -1,0 +1,5 @@
+{# A Board action refused for want of the operator, with Board tokens on
+   (main.board_actions_are_the_pages): chat.js puts it where the action's
+   errors go (its form's .form-error, its card's or dialog's slot), and the
+   sign-in box (board_operator.html) reloads. #}
+<div class="badge badge-red board-note" role="alert">{{ message }}</div>

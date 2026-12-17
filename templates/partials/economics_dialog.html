@@ -1,0 +1,74 @@
+{# An Economics dialog, in #econ-modal (economics.html), open as it loads
+   (static/js/modal.js modal(true, opener)): add or edit a cost, add or
+   edit an income, add a pool wallet. A refused value shows in the form's
+   .form-error (actions.py _form_error) and nothing else is swapped, so the
+   dialog keeps what was typed. A saved one answers with its card, which
+   empties #econ-modal out of band: the dialog closes, and focus goes to
+   the control that opened it.
+   `form.kind`: cost, income (amount and how often), pool (a wallet to
+   add), pool-edit (a pool wallet's name and note: its wallet is changed by
+   removing it and adding another). `form.gone`: the row was removed since
+   its Edit was shown. Ids are the dialog's own: one is open at a time. #}
+{% set row = form.row %}
+{% set prefix = "econ-" ~ form.kind %}
+<div x-data="modal(true, '{{ form.opener }}')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal econ-dialog" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="econ-dialog-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="econ-dialog-heading" class="title-lg econ-dialog-title">{{ form.heading }}</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    {% if form.gone %}
+    <div class="muted" role="alert">This row isn't in the ledger any more: it was removed, or economics.json changed. The list behind has been reloaded.</div>
+    <div class="econ-dialog-actions">
+      <button class="btn" type="button" @click="close()" data-modal-focus>Close</button>
+    </div>
+    {% else %}
+    <form hx-post="{{ form.action }}" hx-target="{{ form.target }}" hx-swap="innerHTML"
+          hx-sync="{{ form.target }}:drop">
+      {% if row %}<input type="hidden" name="shown" value='{{ row | tojson }}'>{% endif %}
+      {% if form.kind == "pool" %}
+      <label class="field-label" for="{{ prefix }}-wallet">Monero address or MoneroOcean wallet link</label>
+      <input type="text" id="{{ prefix }}-wallet" name="wallet" required autocomplete="off" spellcheck="false"
+             placeholder="https://moneroocean.stream/#/wallet/4…/overview" data-modal-focus>
+      <div class="muted fine-print">The pool's figures for this wallet are public: nothing is signed in.</div>
+      <label class="field-label" for="{{ prefix }}-name">Name <span class="econ-optional">optional</span></label>
+      <input type="text" id="{{ prefix }}-name" name="name" maxlength="{{ max_name }}" placeholder="Monero pool mining">
+      {% else %}
+      <label class="field-label" for="{{ prefix }}-name">Name</label>
+      <input type="text" id="{{ prefix }}-name" name="name" value="{{ row.name if row else '' }}" required
+             maxlength="{{ max_name }}" placeholder="{{ 'Claude Pro' if form.kind == 'cost' else 'Consulting retainer' }}" data-modal-focus>
+      {% if form.kind == "pool-edit" %}
+      <div class="field-label">Wallet</div>
+      <div class="mono econ-wallet">{{ row.wallet }}</div>
+      <div class="muted fine-print">To use another wallet, remove this source and add the new one.</div>
+      {% else %}
+      <div class="econ-fields-2">
+        <div>
+          <label class="field-label" for="{{ prefix }}-amount">Amount in USD</label>
+          <input type="text" id="{{ prefix }}-amount" name="amount" inputmode="decimal" required autocomplete="off"
+                 value="{{ amount_text(row.amount_usd) if row else '' }}" placeholder="19.99">
+        </div>
+        <div>
+          <label class="field-label" for="{{ prefix }}-cadence">How often</label>
+          {% set picked = row.cadence if row else default_cadence %}
+          <select id="{{ prefix }}-cadence" name="cadence">
+            {% for cadence in cadences %}<option value="{{ cadence.value }}"{{ " selected" if cadence.value == picked }}>{{ cadence.label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      {% endif %}
+      <label class="field-label" for="{{ prefix }}-note">Note <span class="econ-optional">optional</span></label>
+      <input type="text" id="{{ prefix }}-note" name="note" value="{{ row.note if row and row.note else '' }}"
+             maxlength="{{ max_note }}" placeholder="{{ 'Billed on the 3rd' if form.kind == 'cost' else 'Paid at the end of the month' }}">
+      {% endif %}
+      <div class="form-error" role="alert"></div>
+      <div class="econ-dialog-actions">
+        <button class="btn btn-primary" type="submit">{{ form.submit }}</button>
+        <button class="btn" type="button" @click="close()">Cancel</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+</div>

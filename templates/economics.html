@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+{# /economics: what the setup costs, what it brings in, and what is left
+   (app/routers/partials_economics.py). Each section loads by itself.
+   Balance, costs and income reload every 60 s and when the ledger changes
+   (economics-changed, sent by every action that changes it). A mining card
+   polls from inside itself, so its poll asks for the range and the device
+   it shows (partials/economics_mining.html).
+   The add and edit dialogs load into #econ-modal, outside every section a
+   poll swaps: a refresh never closes one or loses what was typed.
+   Costs and income are what the actions answer with: their reload is
+   abortable (hx-sync="this:abort"), so an action aimed at the section
+   (hx-sync="#sec-…:drop") aborts a reload on its way, and a reload is
+   dropped while an action is. Nothing is aimed at the balance: a reload
+   that comes while one is on its way waits for it (htmx's queue), so it
+   never shows the ledger from before a change. #}
+<div class="projects-head">
+  <div>
+    <h1 class="page-title">Economics</h1>
+    <div class="muted">What the setup costs each month, what it brings in, and what is left.</div>
+  </div>
+</div>
+<div id="econ-modal"></div>
+<section id="sec-econ-balance" hx-get="/partials/economics/balance"
+         hx-trigger="load, every 60s, economics-changed from:body" class="skeleton"></section>
+{% for source in pool_sources %}
+<section id="sec-econ-mining-{{ source.id }}" hx-get="/partials/economics/mining/{{ source.id }}" hx-trigger="load" class="skeleton"></section>
+{% endfor %}
+<section id="sec-econ-costs" hx-get="/partials/economics/costs"
+         hx-trigger="load, every 60s, economics-changed from:body" hx-sync="this:abort" class="skeleton"></section>
+<section id="sec-econ-income" hx-get="/partials/economics/income"
+         hx-trigger="load, every 60s, economics-changed from:body" hx-sync="this:abort" class="skeleton"></section>
+{% endblock %}

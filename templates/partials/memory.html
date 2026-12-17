@@ -1,0 +1,50 @@
+{% from "components/macros.html" import gauge, agent_switch %}
+{# data-fold-summary-text: the line beside the title of the Hermes page's fold (fold.js). #}
+<div class="card"{% if scope == "full" %} data-fold-summary-text="{% for usage in summary.values() %}{{ usage.label | lower }} {{ "{:,}".format(usage.chars) }} / {{ "{:,}".format(usage.limit) }}{{ " · " if not loop.last }}{% endfor %}"{% endif %}>
+  {% if switch_agents and scope == "condensed" %}
+  <div class="card-head"><h2 class="card-title">Memory</h2>{{ agent_switch("memory", "/partials/memory?scope=condensed", "&", "#sec-memory", switch_agents, agent) }}</div>
+  {% else %}
+  <h2 class="card-title">Memory{{ " — " + full.store_label if scope == "full" else "" }}</h2>
+  {% endif %}
+  {% if scope == "condensed" %}
+    {# One gauge per store: each has its own limit, and Hermes refuses a write
+       once that store is full however roomy the other one is. #}
+    <div style="display: grid; gap: 8px;">
+      {% for usage in summary.values() %}
+      {{ gauge(usage.chars, usage.limit, usage.label, usage.color) }}
+      {% endfor %}
+    </div>
+    <div class="memory-recent" style="margin-top: 12px;">
+      {% for entry in recent %}
+      <div style="padding: 5px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-md);">
+        <span class="badge badge-muted">{{ entry.store_label }}</span>
+        {{ entry.preview }}
+      </div>
+      {% else %}
+      <div class="muted">No memory entries yet.</div>
+      {% endfor %}
+    </div>
+  {% else %}
+    {# The store picked last wins: chat.js remembers the last data-pick
+       button on #sec-memory-full, which outlives the swap, and drops a
+       response for the other store, which can land later (MEMORY.md is
+       several times USER.md). Picks don't abort each other, which htmx 1.9
+       logs as console errors. settle:0ms readies the new buttons as they swap
+       in; htmx's default 20 ms settle left them deaf to a quick next click.
+       The ids let htmx put focus back on the clicked button after the swap. #}
+    <div class="btn-group" style="margin-bottom: 12px;">
+      <button id="memory-store-memory" class="btn {{ 'active' if full.store == 'memory' }}"
+              aria-pressed="{{ 'true' if full.store == 'memory' else 'false' }}" data-pick
+              hx-get="/partials/memory?scope=full&store=memory{{ agent_q(agent) }}" hx-target="#sec-memory-full"
+              hx-swap="innerHTML settle:0ms">Agent Memory</button>
+      <button id="memory-store-user" class="btn {{ 'active' if full.store == 'user' }}"
+              aria-pressed="{{ 'true' if full.store == 'user' else 'false' }}" data-pick
+              hx-get="/partials/memory?scope=full&store=user{{ agent_q(agent) }}" hx-target="#sec-memory-full"
+              hx-swap="innerHTML settle:0ms">User Profile</button>
+    </div>
+    {{ gauge(full.chars, full.limit, full.store_label, full.color) }}
+    <div class="markdown-body" style="margin-top: 12px; max-height: 480px; overflow-y: auto;">
+      {% if full.chars %}{{ full.rendered_html | safe }}{% else %}<p class="muted">{{ full.store_label }} is empty.</p>{% endif %}
+    </div>
+  {% endif %}
+</div>

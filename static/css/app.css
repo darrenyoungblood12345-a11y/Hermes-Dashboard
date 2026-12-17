@@ -1,0 +1,3349 @@
+/* ============================================================
+   HERMES OS — design tokens (matches the Hermes Agent web UI)
+   Emerald on near-black, dot grid, condensed headings, mono data.
+   ============================================================ */
+:root {
+  /* grounds */
+  --bg:            #060907;
+  --bg-dot:        rgba(74, 222, 128, 0.085);
+  --surface:       #0a100c;
+  --surface-2:     #0e1710;
+  --overlay:       rgba(74, 222, 128, 0.05);
+
+  /* accent — emerald only */
+  --accent:        #4ade80;
+  --accent-strong: #86efac;
+  --accent-dim:    rgba(74, 222, 128, 0.16);
+  --accent-faint:  rgba(74, 222, 128, 0.08);
+  --glow:          0 0 18px rgba(74, 222, 128, 0.35);
+
+  /* semantic status (never used as accents) */
+  --green:         #4ade80;
+  --yellow:        #ffbd38;
+  --red:           #fb2c36;
+  --warn-dim:      rgba(255, 189, 56, 0.14);
+  --danger-dim:    rgba(251, 44, 54, 0.14);
+
+  /* text */
+  --text:          #d9e7dd;
+  --text-muted:    #8fa697;
+  --text-faint:    #778c7f;
+
+  /* legacy aliases kept for templates */
+  --bg-card:       var(--surface);
+  --bg-elevated:   var(--surface-2);
+  --border:        rgba(74, 222, 128, 0.16);
+  /* a field's or a switch's outline: 3:1 against the card it sits on */
+  --border-control: rgba(74, 222, 128, 0.45);
+  --danger-line:   rgba(251, 44, 54, 0.45);
+
+  /* type */
+  --font-head: "Rules Compressed", "Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", sans-serif-condensed, "Helvetica Neue", sans-serif;
+  --font-body: "Collapse", "Helvetica Neue", Arial, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+
+  /* small type sits on these steps; nothing goes under 11px. xs is for the
+     uppercase, letter-spaced labels (card titles, badges, field labels); sm for
+     small running text (times, tags, fine print) */
+  --fs-xs:  11px;
+  --fs-sm:  12px;
+  --fs-md:  13px;
+  /* the page's own text size (body) */
+  --fs-base: 14px;
+  --fs-lg:  18px;
+
+  --radius: 4px;
+
+  /* native parts (checkboxes, select popups, spinners, scrollbars) follow the theme */
+  color-scheme: dark;
+  accent-color: var(--accent);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, var(--bg-dot) 1px, transparent 1px);
+  background-size: 22px 22px;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+}
+
+a { color: var(--accent); text-decoration: none; }
+
+/* ---------- top bar ---------- */
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 20px;
+  height: 52px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-bottom: 1px solid var(--accent-dim);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  backdrop-filter: blur(4px);
+}
+
+.nav-brand {
+  font-family: var(--font-head);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  text-shadow: var(--glow);
+  margin-right: 4px;
+}
+.nav-brand::before { content: "▚ "; color: var(--accent-strong); }
+
+.nav-tab {
+  font-family: var(--font-head);
+  font-size: 13px; /* not a type step: the six-tab bar's width is reckoned from it */
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  padding: 6px 18px;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.nav-tab:hover { color: var(--text); }
+.nav-tab.active {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+  background: var(--accent-faint);
+}
+
+.nav-tab:focus-visible, .btn:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+/* The same ring for everything else that takes keyboard focus (links, bare
+   buttons, summaries, focusable regions), which had the browser's own. At
+   zero specificity, so a component's own focus style still wins. */
+:where(a):focus-visible, :where(button):focus-visible, :where(summary):focus-visible, :where([tabindex]):focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+/* "Skip to content" (base.html): off screen until it has focus, then over
+   the nav's brand. */
+.skip-link {
+  position: fixed;
+  top: 0;
+  left: 8px;
+  z-index: 200;
+  padding: 8px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: var(--font-head);
+  font-size: var(--fs-md);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  transform: translateY(-120%);
+}
+.skip-link:focus { transform: translateY(6px); }
+/* The skip link's target: scrolled to below the sticky nav, and focused
+   without a ring round the whole page. */
+#main { scroll-margin-top: 52px; }
+#main:focus { outline: none; }
+
+/* ---------- layout ---------- */
+.page {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 20px 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card {
+  background: linear-gradient(var(--overlay), transparent 45%), var(--surface);
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.card-title {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+  text-transform: uppercase;
+  /* an h2 (h3 inside a card): no heading margin above it */
+  margin: 0 0 12px;
+}
+.card-title::before { content: "▍"; }
+
+/* ---------- grids & rows ---------- */
+.grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+.grid-wide { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+/* The Skills cards' lists scroll inside the card: Home's short one, and the
+   Hermes page's. */
+.skills-list { max-height: 340px; overflow-y: auto; }
+.skills-list-full { max-height: 600px; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; }
+.row > * { flex: 1 1 210px; }
+/* Four tiles (Cost tokens, Stack columns) go 4-up, or 2x2 once four 210px
+   tiles no longer fit in a full-width card (below 950px). Wrapping left them
+   3 + 1 between ~730 and ~950px, with one full-width orphan tile. */
+.row-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 949px) {
+  .row-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* A page-level row holds whole cards (Hermes: Version / Model / Memory), not
+   stat tiles. At 210px they stayed three ~245px columns down to 721px (the
+   gauge header wrapped, Memory grew several times taller); at 300px they wrap to
+   Version | Model with Memory full width below ~964px. */
+@media (min-width: 641px) {
+  .page > .row > * { flex-basis: 300px; }
+}
+/* Home: six summary cards, then Tasks and Activity. On a wide screen the six
+   sit in two columns, a main one and a side one, each a stack of its own, so
+   a short card leaves no hole beside a tall one. Tasks and Activity run the
+   full width under both: under the main column alone they left the side one
+   empty for most of the page. Otherwise everything stacks in the order
+   written. */
+.home-cols, .home-col { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+@media (min-width: 1100px) {
+  .home-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); }
+  #sec-tasks, #sec-activity { grid-column: 1 / -1; }
+  /* The two columns end level above Tasks: the last card of the shorter one
+     grows down to the foot of the taller one. */
+  .home-col > section:last-child { flex-grow: 1; display: flex; flex-direction: column; }
+  .home-col > section:last-child > .card { flex-grow: 1; }
+  /* Skills, when it is that card: its list grows with it. At its usual
+     340px a card grown taller was empty under the list, which still
+     scrolled. The rows keep their own height (align-content) when the
+     skills are few. */
+  .home-col > #sec-skills:last-child > .card { display: flex; flex-direction: column; }
+  .home-col > #sec-skills:last-child #skills-results-condensed { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+  .home-col > #sec-skills:last-child .skills-list { flex: 1 1 340px; min-height: 0; max-height: none; align-content: start; }
+  /* Four tiles in the side column (Stack) go 2x2. */
+  .home-col-side .row-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* At full width a job's name stays on one line. Left to the table, the
+     spare room went to the last-run column (an error's text can run long)
+     and the names still wrapped. The buttons' column is as narrow as the
+     buttons, so they end at the card's right edge whatever the others hold. */
+  #sec-tasks .tasks-table th:first-child { width: 36%; }
+  #sec-tasks .tasks-table th:last-child { width: 1%; }
+  /* An Activity row is one line: its title, then its detail at the right
+     edge (clear of a scrollbar that shows over the feed). A pair too long
+     for the line puts the detail under the title, as at every other width. */
+  #sec-activity .feed-text {
+    flex: 1;
+    min-width: 0;
+    padding-right: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 2px 24px;
+  }
+}
+/* Hermes: the Memory card in the Version / Model row is the two gauges; the
+   recent entries it lists on Home are in the full Memory card below it. */
+#sec-memory-gauge .memory-recent { display: none; }
+
+.mini-card {
+  background: var(--surface-2);
+  border: 1px solid rgba(74, 222, 128, 0.10);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+/* Only a tile that opens something answers the pointer (a skill card). */
+.mini-card[role="button"]:hover { border-color: var(--accent-dim); }
+/* Faded, but its notes still read at 4.5:1 (0.75 put them at 4.4:1). */
+.mini-card.stub { border-style: dashed; opacity: 0.85; }
+.card,
+.mini-card,
+.markdown-body,
+.msg,
+.widget-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.big-number {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--fs-md);
+}
+/* A note under a figure or a title, and a card's own title. */
+.fine-print { font-size: var(--fs-sm); }
+.title-lg { font-size: var(--fs-lg); }
+/* Two classes: the phone rule for .big-number comes later and would win. */
+.big-number.big-number-sm { font-size: var(--fs-lg); }
+
+.badge[hidden] { display: none; }
+.badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  border-radius: 2px;
+}
+.badge-red {
+  color: var(--red);
+  background: var(--danger-dim);
+  border: 1px solid rgba(251, 44, 54, 0.3);
+}
+.badge-yellow {
+  color: var(--yellow);
+  background: var(--warn-dim);
+  border: 1px solid rgba(255, 189, 56, 0.3);
+}
+.badge-green {
+  color: var(--accent);
+  background: var(--accent-faint);
+  border: 1px solid var(--accent-dim);
+}
+.badge-muted {
+  color: var(--text-faint);
+  background: var(--surface-2);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+/* Block-level badges carry messages (CLI and action errors, action notes,
+   update status) that quote models, commands and job names: keep their case
+   at a readable size. Inline <span> badges stay compact status labels. */
+div.badge {
+  font-size: var(--fs-sm);
+  letter-spacing: normal;
+  text-transform: none;
+  padding: 3px 8px;
+}
+/* Version card: while its own "Check for Updates" request runs, hx-indicator
+   puts .htmx-request on the card; show Checking in place of the old verdict. */
+.htmx-request .version-checking[hidden] { display: inline-block; }
+.htmx-request .version-status { display: none; }
+
+/* ---------- meters ---------- */
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  border: 1px solid rgba(74, 222, 128, 0.10);
+  overflow: hidden;
+}
+.progress-fill { height: 100%; transition: width 0.4s ease; }
+.progress-green { background: var(--green); }
+.progress-yellow { background: var(--yellow); }
+.progress-red { background: var(--red); }
+
+.gauge-header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: var(--fs-md);
+}
+.gauge-label { text-transform: uppercase; letter-spacing: 0.08em; font-size: var(--fs-xs); color: var(--text-muted); }
+.gauge-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+
+.status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 7px;
+  background: var(--text-faint);
+}
+.status-dot-green { background: var(--green); box-shadow: 0 0 6px rgba(74, 222, 128, 0.6); }
+.status-dot-gray { background: var(--text-faint); }
+.status-dot-red { background: var(--red); box-shadow: 0 0 6px rgba(251, 44, 54, 0.6); }
+
+/* ---------- controls ---------- */
+.btn {
+  display: inline-block;
+  font-family: var(--font-head);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 6px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent-dim);
+  background: var(--accent-faint);
+  color: var(--accent);
+  cursor: pointer;
+  /* A <button> and an <a class="btn"> are the same height (a link took the
+     page's 1.5, 4px taller). */
+  line-height: 1.2;
+}
+.btn:hover:not(:disabled) { background: var(--accent-dim); }
+.btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #04130a;
+  font-weight: 700;
+}
+.btn-primary:hover:not(:disabled) { background: var(--accent-strong); }
+
+.btn-group { display: flex; gap: 3px; flex-wrap: wrap; }
+.btn-group .btn {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  padding: 3px 10px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  border-color: rgba(74, 222, 128, 0.10);
+  color: var(--text-muted);
+  min-height: 24px;
+}
+.btn-group .btn.active {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+  background: var(--accent-faint);
+}
+/* An action that can't be undone (remove a cron job, delete a project): red,
+   and unfilled until hovered, so a column of them stays quieter than the
+   status badges beside it. */
+.btn.btn-danger { color: var(--red); border-color: var(--danger-line); background: transparent; }
+.btn.btn-danger:hover:not(:disabled) { background: var(--danger-dim); }
+/* Housekeeping beside a primary action (a Board card's Edit, Archive): no
+   box until hovered or focused. */
+.btn.btn-quiet { background: transparent; border-color: transparent; color: var(--text-muted); }
+.btn.btn-quiet:hover:not(:disabled) { background: var(--accent-faint); border-color: var(--accent-dim); color: var(--accent); }
+
+input[type="text"], input[type="search"], input[type="number"], input[type="password"], textarea, select {
+  background: var(--surface-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  padding: 7px 12px;
+  width: 100%;
+}
+input::placeholder, textarea::placeholder { color: var(--text-faint); }
+/* Fields show focus by their border. A checkbox or radio has none to show it
+   by, so it keeps the :focus-visible ring (above): this rule came later at
+   the same specificity and left a focused box with no indicator. */
+input:not([type="checkbox"], [type="radio"]):focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
+/* A closed select shows its chosen option's label: one too long for it ends in
+   an ellipsis at every width instead of being cut off mid-word. */
+select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A Model or Reasoning-effort save in flight: htmx puts .htmx-request on the
+   select, or on the "+ Add Model" form, until the response re-renders it, and
+   it is aria-busy meanwhile (confirm-select.js, the form's hx-on). The select,
+   or the form's "Set as default", looks busy, "saving…" stands in for "saved"
+   (in the card and in the dialog), and the Model card fades the name of the
+   model the save replaces. */
+#model-select.htmx-request,
+#chat-effort-select.htmx-request,
+#sec-model form.htmx-request [type="submit"] { opacity: 0.6; cursor: progress; }
+#sec-model:has(#model-select.htmx-request) .setting-saving[hidden],
+#sec-model:has(form.htmx-request) .setting-saving[hidden],
+#chat-effort:has(#chat-effort-select.htmx-request) .setting-saving[hidden] { display: inline-block; }
+#sec-model:has(#model-select.htmx-request) .setting-saved,
+#sec-model:has(form.htmx-request) .setting-saved,
+#chat-effort:has(#chat-effort-select.htmx-request) .setting-saved { display: none; }
+#sec-model:has(#model-select.htmx-request) .model-current,
+#sec-model:has(form.htmx-request) .model-current { opacity: 0.5; }
+
+/* ---------- tables ---------- */
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
+th {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--accent-dim);
+}
+td { padding: 7px 8px; border-bottom: 1px solid rgba(74, 222, 128, 0.07); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+
+/* Cost card, usage by model: numbers and labels stay whole (.card's
+   overflow-wrap: anywhere split them mid-word); only a long model id breaks
+   anywhere. The box scrolls sideways when the three columns still can't fit. */
+.cost-models-scroll { max-width: 100%; overflow-x: auto; margin-bottom: 14px; }
+.cost-models-scroll:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.cost-models th,
+.cost-models td { overflow-wrap: normal; }
+.cost-models td:first-child { overflow-wrap: anywhere; min-width: 8em; }
+.cost-models .cost-models-nowrap { white-space: nowrap; }
+
+/* Which Hermes agent a row or figure belongs to, once a second agent is set
+   up (app/agents.py). 11px like .feed-tag, not the 10px of a .badge, and as
+   written ("Mac", not "MAC"). */
+.agent-tag {
+  display: inline-block;
+  /* A tag's longest (app/agents.py TAG_CHARS, 4) with its padding and border:
+     "Omar" as wide as "Mac", so every row's title starts in one column. */
+  min-width: calc(4ch + 10px);
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  text-align: center;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+/* Each agent's share under a combined figure. Wraps between shares, never
+   inside one: a token tile is narrower than two shares on most screens. */
+.agent-split { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 2px; }
+.agent-split-part { white-space: nowrap; }
+.agent-split-tag { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-faint); }
+/* A card's title with its choice of agent beside it (macros.html agent_switch). */
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 10px; margin-bottom: 12px; }
+.card-head .card-title { margin-bottom: 0; }
+.agent-switch .btn { padding: 2px 8px; font-size: var(--fs-xs); }
+/* In a feed row the tag keeps its width beside the type tag (.feed-tag). */
+.feed-item > .agent-tag { flex: 0 0 auto; align-self: flex-start; }
+.tasks-job .agent-tag { margin-right: 4px; }
+/* The Hermes page's choice of agent (partials/agent_bar.html), above its cards. */
+.agent-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+.agent-bar .btn { text-decoration: none; }
+/* The agent switch and Connections (hermes.html): stacked like the page's
+   other blocks, with the page's own gap; one line on a wide screen (below). */
+.hermes-top { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
+.hermes-top > * { min-width: 0; max-width: 100%; }
+/* A mirror agent's sync card (partials/agent_sync.html): state, when, Sync now. */
+.agent-sync-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.agent-sync-line .btn { margin-left: auto; }
+
+/* Tasks table: only job names wrap, between words, and inside a word too
+   long for the column: an unbroken name held the column wide and pushed the
+   buttons out of view. Headers, schedules, dates, badges and buttons stay
+   whole (.card's overflow-wrap: anywhere split them mid-word), and the table
+   scrolls sideways when it still can't fit (chat.js keeps that scroll across
+   the 20 s poll). */
+.tasks-scroll { max-width: 100%; overflow-x: auto; }
+.tasks-table th,
+.tasks-table td,
+.tasks-table .badge { overflow-wrap: normal; }
+.tasks-table .tasks-job { overflow-wrap: anywhere; }
+/* A job's last-run status (tasks.html): it wraps, long paths and ids too. */
+.tasks-table .tasks-status { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.tasks-table .tasks-status-rest { margin-top: 2px; }
+.tasks-table th,
+.tasks-table .tasks-nowrap,
+.tasks-table .badge,
+.tasks-table .btn-group .btn { white-space: nowrap; }
+/* A row's buttons stay on one line. Not a flex row: a failed action's note
+   (chat.js showActionError) is put inside the group, and has to drop under
+   the buttons and wrap. */
+.tasks-table .btn-group { display: block; white-space: nowrap; }
+.tasks-table .btn-group > div.badge { white-space: normal; margin-top: 4px; }
+/* Remove can't be undone: a gap keeps it clear of Run. */
+.tasks-table .btn-group .btn-danger { margin-left: 12px; }
+/* A cron action in flight (hx-sync drops repeat clicks meanwhile). */
+.tasks-table .btn.htmx-request { opacity: 0.6; cursor: progress; }
+.tasks-table .btn.htmx-request::after { content: "…"; }
+
+/* ---------- feeds ---------- */
+.feed { display: flex; flex-direction: column; max-height: 480px; overflow-y: auto; }
+.feed-item {
+  display: flex;
+  gap: 10px;
+  padding: 7px 2px;
+  border-bottom: 1px solid rgba(74, 222, 128, 0.06);
+  font-size: var(--fs-md);
+}
+.feed-time {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-faint);
+  white-space: nowrap;
+  min-width: 118px;
+}
+/* What kind of event a row is (activity.py TYPE_LABELS), in a column of its
+   own so the titles line up. */
+.feed-tag {
+  flex: 0 0 6ch;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  padding-top: 1px;
+}
+
+.collapsible-header { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+/* The text takes the rest of the header line and wraps inside it (a long
+   word too), so the ▸/▾ keeps its place at the end of the line at any width:
+   at phone width a wrapping header put it on a line of its own under the
+   preview. */
+.collapsible-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.collapsible-icon { flex-shrink: 0; }
+
+.markdown-body { font-size: 0.92rem; overflow-x: hidden; }
+/* Wide images in replies were cropped by the overflow-x above. */
+.markdown-body img { max-width: 100%; height: auto; }
+/* A Markdown table sits in a box of its own (.table-scroll, added by
+   app/markdown.py) and scrolls sideways there when it is wider than the
+   text. Its cells broke between any two letters (overflow-wrap: anywhere
+   from .markdown-body and .card), so a 12-column table was squeezed into
+   26px columns of two letters a line and never overflowed. Cells keep their
+   words whole now; only a token too long for a 32ch cell (a hash, a URL)
+   breaks, inside it. The box is a Tab stop, so it scrolls from the keyboard
+   too. The table stays a table on phones, where `.card table` would make it
+   the scroll box and shrink-wrap a small one. */
+.markdown-body .table-scroll { max-width: 100%; overflow-x: auto; }
+.markdown-body .table-scroll:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.markdown-body .table-scroll table { display: table; max-width: none; overflow: visible; }
+.markdown-body .table-scroll th,
+.markdown-body .table-scroll td,
+.markdown-body .table-scroll th *,
+.markdown-body .table-scroll td * { overflow-wrap: break-word; word-break: normal; }
+.markdown-body .table-scroll th { white-space: nowrap; }
+.markdown-body .table-scroll td { max-width: 32ch; }
+.markdown-body pre,
+.copy-box-body {
+  background: var(--surface-2);
+  border: 1px solid rgba(74, 222, 128, 0.10);
+  padding: 10px;
+  border-radius: var(--radius);
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin: 0;
+}
+.markdown-body pre code,
+.copy-box-body code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.copy-box {
+  border: 1px solid rgba(74, 222, 128, 0.16);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface-2) 86%, transparent);
+  margin: 8px 0;
+  overflow: hidden;
+}
+.copy-box .copy-box-body {
+  border: 0;
+  border-radius: 0;
+}
+/* A dashboard command's text box holds CLI output laid out in fixed columns
+   (/insights' ╔═╗ box, two-column rows, tables): wrapped to a phone or
+   tablet's width, its lines staggered. It keeps them and scrolls sideways
+   inside the box instead. */
+.command-output .copy-box-body {
+  overflow-x: auto;
+  white-space: pre;
+}
+.command-output .copy-box-body code { white-space: pre; }
+/* The button under a command web chat asks about first (/yolo, /debug). */
+.command-confirm { margin-top: 0.6rem; }
+/* The chats a command's answer links to (/sessions, /agents, /bg, /branch):
+   each row opens its chat here (chat_command_view.html). */
+.command-view h3 { font-size: var(--fs-md); margin: 0.8rem 0 0.3rem; }
+.command-links { margin: 0.3rem 0; padding-left: 1.4rem; }
+.command-links li { margin: 0.2rem 0; overflow-wrap: anywhere; }
+.command-download { margin-top: 0.6rem; }
+/* What a browser-side command did (/copy, /paste, /image, /timestamps), and
+   the buttons that do it again with a click: chat_command_view.html. */
+.command-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 0.6rem; }
+.command-client-status { margin: 0.5rem 0 0; }
+.command-client-status:empty { display: none; }
+/* An answer still on its way (/btw): chat_command_poll.html. */
+.command-poll { display: flex; align-items: center; gap: 6px; margin-top: 0.6rem; }
+.command-poll-dot { color: var(--accent); animation: blink 1.1s steps(1) infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .command-poll-dot { animation: none; }
+}
+/* /timestamps on (chat.js, per browser): each message's time, under its text,
+   and in a final response's header. */
+.msg-time { display: none; }
+.chat-timestamps .msg-time {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.chat-timestamps .msg.user .msg-time { text-align: right; }
+.chat-timestamps .final-response-actions .msg-time { display: inline; margin-top: 0; }
+.copy-box-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(74, 222, 128, 0.10);
+  background: rgba(74, 222, 128, 0.045);
+}
+/* "Copy response" reads innerText; keep the box labels/buttons out of it. */
+.is-copying .copy-box-toolbar { display: none !important; }
+.copy-box-label {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.copy-btn {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 2px;
+  background: var(--accent-faint);
+  color: var(--accent);
+  cursor: pointer;
+}
+.copy-btn:hover { background: var(--accent-dim); }
+.copy-btn.copied {
+  color: #04130a;
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.markdown-body :not(pre) > code {
+  font-family: var(--font-mono);
+  background: var(--surface-2);
+  color: var(--accent-strong);
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 0.85em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.markdown-body hr { border: none; border-top: 1px solid var(--accent-dim); margin: 12px 0; }
+
+/* ---------- toggles ---------- */
+.toggle {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-control);
+  display: inline-block;
+  vertical-align: middle;
+}
+[role="switch"] { position: relative; }
+[role="switch"]::before { content: ""; position: absolute; inset: -13px -5px; }
+.toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: left 0.15s ease;
+}
+.toggle.on { background: var(--accent-faint); border-color: var(--accent); }
+.toggle.on::after { left: 18px; background: var(--accent); box-shadow: 0 0 6px rgba(74, 222, 128, 0.7); }
+
+/* In-flight Connections actions: htmx sets .htmx-request on the requesting
+   switch or button until its response lands. */
+#sec-connections .htmx-request { cursor: progress; opacity: 0.6; }
+.busy-show, .htmx-request > .busy-hide { display: none; }
+.htmx-request > .busy-show { display: inline; }
+
+/* ---------- link-out ---------- */
+.webui-link-button {
+  display: block;
+  text-align: center;
+  font-family: var(--font-head);
+  font-size: var(--fs-base);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--accent-faint);
+  border: 1px solid var(--accent-dim);
+  color: var(--accent);
+}
+.webui-link-button:hover { background: var(--accent-dim); text-shadow: var(--glow); }
+
+/* ---------- skeleton ---------- */
+.skeleton {
+  min-height: 60px;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
+}
+/* htmx swaps the section's children, so the section keeps .skeleton after it
+   loads; stop the shimmer once there is content (it showed through gaps and
+   under shorter cards in a row, and kept repainting). */
+.skeleton:not(:empty) {
+  min-height: 0;
+  background: none;
+  animation: none;
+}
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.error-card { border-color: rgba(251, 44, 54, 0.4); }
+/* Keyboard focus for the clickable rows/cards made focusable (role=button). */
+[role="button"][tabindex]:focus-visible,
+[role="switch"][tabindex]:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+.error-card .card-title { color: var(--red); }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+  .progress-fill { transition: none; }
+}
+
+/* ---------- modal ---------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  padding: 20px;
+}
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius);
+  max-width: 720px;
+  width: 100%;
+  max-height: 82vh;
+  overflow-y: auto;
+  padding: 20px;
+}
+/* A modal's title row with its ✕. It sticks to the top of the scrolling
+   .modal, so ✕ stays in reach on a long dialog; its negative top and
+   margin-top cancel the modal's padding (14px on phones, below), and its own
+   padding and background keep the scrolled text from showing above it.
+   Shift+Tab could focus a control hidden under it: the scroll padding makes
+   the browser scroll focus clear of a header of up to three title lines on a
+   phone (one line is ~52px there, ~58px wider). */
+.modal:has(> .modal-head) { scroll-padding-top: 6.5rem; }
+.modal-head {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  margin: -20px 0 10px;
+  padding: 20px 0 10px;
+  background: var(--surface);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ---------- chat ---------- */
+.chat { display: grid; grid-template-columns: 220px 1fr; gap: 0; min-height: 440px; }
+.chat-side {
+  border-right: 1px solid var(--accent-dim);
+  padding-right: 12px;
+  /* As tall as the screen allows, like the messages beside it. */
+  max-height: clamp(520px, calc(100vh - 300px), 800px);
+  max-height: clamp(520px, calc(100dvh - 300px), 800px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* The search box stays put; the list under it scrolls. */
+#chat-sessions { overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.chat-sessions-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+.sess-more { width: 100%; margin-top: 6px; }
+.sess {
+  font-size: var(--fs-sm);
+  padding: 6px 8px;
+  border-radius: 2px;
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.sess:hover { background: var(--accent-faint); color: var(--text); }
+/* The session on screen in the chat (chat.js), in both Past sessions lists. */
+.sess.is-open {
+  background: var(--accent-faint);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* The row's screen-reader notes (.sr-only, absolute) stay inside it: placed
+   against the page they stretched it by the length of the list. */
+.sess { position: relative; }
+.sess time {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-faint);
+}
+/* "5 msgs" and "view only" stay in one piece (chat_sessions.html): in the
+   220px side list the line broke inside them, "msgs" alone on a second line. */
+.sess-keep { white-space: nowrap; }
+/* What a chat is doing, or that it has a reply not seen yet (chat.js
+   pollSessionStates sets data-state and is-unread). */
+.sess-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+.sess[data-state="running"] .sess-dot,
+.sess[data-state="approval"] .sess-dot,
+.sess[data-state="queued"] .sess-dot,
+.sess[data-state="elsewhere"] .sess-dot,
+.sess.is-unread .sess-dot { display: inline-block; }
+.sess[data-state="running"] .sess-dot { background: var(--yellow); animation: terminal-pulse 1.1s ease-in-out infinite; }
+.sess[data-state="approval"] .sess-dot {
+  background: var(--yellow);
+  box-shadow: 0 0 0 2px var(--warn-dim);
+  animation: terminal-pulse 0.7s ease-in-out infinite;
+}
+.sess[data-state="queued"] .sess-dot { border: 1px solid var(--yellow); }
+.sess[data-state="elsewhere"] .sess-dot { background: var(--text-muted); animation: terminal-pulse 1.6s ease-in-out infinite; }
+.sess.is-unread:not([data-state="running"]):not([data-state="approval"]):not([data-state="queued"]):not([data-state="elsewhere"]) .sess-dot {
+  background: var(--accent);
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.6);
+}
+.sess.is-unread { color: var(--text); font-weight: 700; }
+.nav-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  vertical-align: 2px;
+  background: var(--accent);
+}
+.nav-dot[hidden] { display: none; }
+.nav-dot[data-state="running"],
+.nav-dot[data-state="approval"] { background: var(--yellow); animation: terminal-pulse 1.1s ease-in-out infinite; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.chat-main { display: flex; flex-direction: column; padding-left: 14px; min-width: 0; overflow: visible; }
+/* A mirror agent's chat, to read (hermes_mirror.html): the column .chat-main
+   is for the local agent's, under a class of its own (chat.js and
+   chat_files.js take .chat-main for a chat that can be sent to). */
+.chat-read { display: flex; flex-direction: column; padding-left: 14px; min-width: 0; }
+#mirror-sessions { overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+#mirror-msgs > * { flex-shrink: 0; }
+.chat-command-help,
+.chat-copy-hint { margin-bottom: 10px; }
+.chat-command-help code,
+.chat-copy-hint code { font-family: var(--font-mono); color: var(--accent-strong); }
+.chat-mobile-sessions { display: none; }
+.chat-mobile-sessions summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.chat-mobile-sessions summary .muted {
+  font-family: var(--font-body);
+  letter-spacing: 0;
+  text-transform: none;
+  margin-left: 8px;
+}
+.chat-mobile-sessions .chat-sessions-search { margin: 8px 0 0; }
+/* A saved chat's events and compactions (chat_messages.html): one quiet line each. */
+.history-event,
+.history-compaction > summary {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-faint);
+  text-align: center;
+}
+.history-compaction > summary { cursor: pointer; }
+.history-compaction-summary {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent-dim);
+  font-size: var(--fs-md);
+  color: var(--text-muted);
+}
+.history-compaction-summary :is(h1, h2, h3, h4) { font-size: var(--fs-md); margin: 8px 0 2px; }
+.chat-mobile-sessions-list {
+  margin-top: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(74, 222, 128, 0.10);
+  padding-top: 8px;
+}
+/* Running jobs & diagnostics: a collapsible card whose header keeps the counts. */
+.chat-jobs-card > summary,
+.fold-card > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.chat-jobs-card > summary::-webkit-details-marker,
+.fold-card > summary::-webkit-details-marker { display: none; }
+.chat-jobs-card > summary::after,
+.fold-card > summary::after {
+  content: "▾";
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--text-faint);
+  transition: transform 0.18s ease;
+}
+.chat-jobs-card:not([open]) > summary,
+.fold-card:not([open]) > summary { margin-bottom: 0; }
+.chat-jobs-card:not([open]) > summary::after,
+.fold-card:not([open]) > summary::after { transform: rotate(-90deg); }
+/* The heading inside a collapsible card's summary reads as the title did. */
+summary.card-title > h2 { display: inline; margin: 0; font: inherit; letter-spacing: inherit; }
+/* Fold cards (hermes.html): Projects, Memory and Skills open under their
+   titles. The section inside brings a card and a title of its own: the fold
+   is the card, and its summary the title. */
+.fold-card > section > .card { border: 0; border-radius: 0; padding: 0; background: none; }
+.fold-card > section > .card > .card-title,
+.fold-card > section > .card > .card-head > .card-title { display: none; }
+.chat-jobs-summary {
+  margin-left: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.chat-jobs-diag {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--fs-md);
+}
+.chat-jobs-failure { font-size: var(--fs-md); padding: 2px 0; }
+.chat-job { align-items: flex-start; }
+.chat-job > .badge {
+  flex-shrink: 0;
+  min-width: 84px;
+  text-align: center;
+}
+.chat-job-body { flex: 1 1 0; min-width: 0; }
+.chat-job-meta { font-size: var(--fs-sm); }
+.chat-job-meta code { font-family: var(--font-mono); }
+.msgs {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  /* The chat uses the height of the screen (it was a fixed 440px), within
+     limits: a short window keeps 440px, a tall one stops at 720px. */
+  max-height: clamp(440px, calc(100vh - 380px), 720px);
+  max-height: clamp(440px, calc(100dvh - 380px), 720px);
+  padding: 4px 0 14px;
+}
+#chat-msgs > * {
+  flex-shrink: 0;
+}
+.msg { max-width: 78%; padding: 8px 12px; border-radius: var(--radius); font-size: var(--fs-md); }
+.msg .msg-body { overflow-wrap: break-word; }
+.msg.user {
+  align-self: flex-end;
+  background: var(--accent-faint);
+  border: 1px solid var(--accent-dim);
+}
+/* Keep the line breaks of multi-line prompts (e.g. a daily overview "Do it"). */
+.msg.user .msg-body { white-space: pre-wrap; }
+/* The files sent with a message (partials/chat_message_files.html), one row
+   each under its text: the name gives way, the size and Download never wrap. */
+.msg .msg-body:empty { display: none; }
+.msg-files { display: grid; gap: 4px; }
+.msg-body:not(:empty) + .msg-files { margin-top: 8px; }
+.chat-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 3px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+.chat-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.chat-file-size { flex: 0 0 auto; color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; }
+.chat-file-download { flex: 0 0 auto; }
+/* The files Hermes handed over, under its reply (chat_files.render_reply). */
+.reply-files { display: grid; gap: 4px; margin-top: 12px; max-width: 520px; }
+.final-response-body > .reply-files:first-child { margin-top: 0; }
+.reply-files-heading {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.16em;
+  color: var(--text-muted);
+}
+/* "Copy response" reads innerText: the reply, not the cards' labels. */
+.is-copying .reply-files { display: none !important; }
+.chat-file-missing { border-style: dashed; }
+.chat-file-missing .chat-file-name { color: var(--text-muted); }
+.msg.hermes {
+  align-self: flex-start;
+  background: var(--surface-2);
+  border: 1px solid rgba(74, 222, 128, 0.10);
+}
+.msg.hermes::before {
+  content: "HERMES";
+  display: block;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.2em;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+.msg.failed { border-color: rgba(251, 44, 54, 0.4); }
+.msg.failed::before { content: "ERROR"; color: var(--red); }
+.msg.streaming .msg-body::after {
+  content: "▋";
+  color: var(--accent);
+  animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.thinking { color: var(--text-faint); font-style: italic; }
+
+/* Live ACP run console — uses the dashboard's existing emerald/near-black tokens. */
+.agent-turn {
+  align-self: stretch;
+  width: min(100%, 980px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-run-panel {
+  width: 100%;
+  background: linear-gradient(135deg, rgba(4, 12, 7, 0.98), var(--surface));
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.agent-run-summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 9px 12px;
+  cursor: pointer;
+  background: rgba(74, 222, 128, 0.035);
+  border-left: 3px solid var(--accent);
+  font-family: var(--font-mono);
+}
+.agent-run-summary::-webkit-details-marker { display: none; }
+.agent-run-summary::after {
+  content: "▾";
+  grid-column: 4;
+  color: var(--text-faint);
+  transition: transform 0.18s ease;
+}
+.agent-run-panel:not([open]) .agent-run-summary::after { transform: rotate(-90deg); }
+.run-state {
+  color: var(--accent-strong);
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+/* The working run's dot pulses amber, like a running tool call's icon. */
+.agent-run-panel[data-state="working"] .run-state-dot {
+  display: inline-block;
+  color: var(--yellow);
+  animation: terminal-pulse 1.1s ease-in-out infinite;
+}
+.agent-run-panel[data-state="failed"] .run-state { color: var(--red); }
+.agent-run-panel[data-state="waiting"] .run-state { color: var(--text-muted); }
+.agent-run-panel[data-state="removed"] .run-state { color: var(--text-muted); }
+.run-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.run-elapsed { color: var(--text-faint); font-size: var(--fs-xs); }
+.agent-run-body { padding: 12px; border-top: 1px solid rgba(74, 222, 128, 0.08); }
+.run-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin-bottom: 12px;
+  background: rgba(74, 222, 128, 0.10);
+  border: 1px solid rgba(74, 222, 128, 0.10);
+}
+.run-meta-grid > div { min-width: 0; padding: 8px 9px; background: #071009; }
+.run-meta-grid span,
+.run-section-heading {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.16em;
+  color: var(--text-faint);
+}
+.run-meta-grid span { display: block; margin-bottom: 3px; }
+/* Values wrap rather than clip: "OpenAI Codex / ChatGPT" in a phone's half-width cell. */
+.run-meta-grid strong {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--accent-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.run-section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0 5px;
+  color: var(--accent);
+}
+.run-section-heading > :last-child { color: var(--text-faint); }
+.tool-timeline {
+  border-top: 1px solid rgba(74, 222, 128, 0.10);
+  font-family: var(--font-mono);
+}
+.tool-empty { padding: 10px 5px; color: var(--text-faint); font-size: var(--fs-xs); }
+.terminal-prompt { color: var(--accent); margin-right: 7px; }
+/* What Hermes said before a tool call ("Let me check first."), live and in history. */
+.tool-note {
+  display: flex;
+  padding: 7px 4px;
+  border-bottom: 1px solid rgba(74, 222, 128, 0.09);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The narration is rendered Markdown, kept at the timeline's size. */
+.tool-note-body { flex: 1; font-size: inherit; white-space: normal; }
+.tool-note-body > * { margin: 0; }
+.tool-note-body > * + * { margin-top: 6px; }
+.tool-note-body :is(h1, h2, h3, h4, h5, h6) { font-size: inherit; }
+.tool-note-body :is(ul, ol) { padding-left: 4ch; }
+.tool-event { border-bottom: 1px solid rgba(74, 222, 128, 0.09); }
+.tool-event > summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 38px 18px 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 4px;
+  cursor: pointer;
+  font-size: var(--fs-xs);
+}
+.tool-event > summary::-webkit-details-marker { display: none; }
+.tool-event > summary:hover { background: var(--accent-faint); }
+.tool-index,
+.tool-kind,
+.tool-duration { color: var(--text-faint); }
+.tool-kind { font-size: var(--fs-xs); letter-spacing: 0.08em; }
+.tool-title { overflow-wrap: anywhere; color: var(--text); }
+.tool-status-icon { color: var(--yellow); }
+.tool-event.status-completed .tool-status-icon { color: var(--accent); }
+.tool-event.status-failed .tool-status-icon,
+.tool-event.status-denied .tool-status-icon,
+.tool-event.status-cancelled .tool-status-icon { color: var(--red); }
+.tool-event.status-in_progress .tool-status-icon { animation: terminal-pulse 1.1s ease-in-out infinite; }
+/* History: a call without a recorded result isn't running any more. */
+.historical-run .tool-event.status-in_progress .tool-status-icon { animation: none; color: var(--text-faint); }
+.tool-detail,
+.run-live-output pre {
+  margin: 0 4px 8px 62px;
+  padding: 8px 10px;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  background: #050a07;
+  border-left: 2px solid var(--accent-dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.tool-detail:empty { display: none; }
+.run-live-output pre { margin: 0; max-height: 150px; }
+.run-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.run-retry[hidden] { display: none; }
+.run-retry .muted { font-size: var(--fs-xs); }
+/* A running turn's Stop (chat.js stopTurn), and what a message sent during a
+   run did (busy_input_mode). */
+.run-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.run-stop[hidden] { display: none; }
+.run-stop .muted { font-size: var(--fs-xs); }
+.run-stop-btn { border-color: var(--danger-line); background: var(--danger-dim); color: var(--red); }
+.run-stop-btn:hover:not(:disabled) { background: rgba(251, 44, 54, 0.24); }
+.run-stop-icon { font-size: var(--fs-xs); vertical-align: 1px; }
+.run-busy-note { margin: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.agent-run-panel[data-state="stopped"] .run-state { color: var(--text-muted); }
+.agent-run-panel[data-state="stopped"] .agent-run-summary { border-left-color: var(--text-faint); }
+
+.permission-region[hidden] { display: none; }
+.permission-list { display: grid; gap: 9px; }
+.permission-empty { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.permission-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px 10px;
+  padding: 12px;
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  border-left: 4px solid var(--yellow);
+  border-radius: var(--radius);
+  background: linear-gradient(115deg, rgba(251, 191, 36, 0.105), rgba(7, 16, 9, 0.98) 55%);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.24);
+  font-family: var(--font-mono);
+}
+.permission-card[data-state="pending"],
+.permission-card[data-state="submitting"] { border-left-color: var(--yellow); }
+.permission-card[data-state="allowed"] { border-color: rgba(74, 222, 128, 0.38); border-left-color: var(--accent); }
+.permission-card[data-state="denied"],
+.permission-card[data-state="cancelled"] { border-color: rgba(248, 113, 113, 0.38); border-left-color: var(--red); }
+.permission-card[data-state="expired"] { opacity: 0.78; border-color: var(--border); border-left-color: var(--text-faint); }
+.permission-header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.permission-kicker {
+  color: var(--yellow);
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.15em;
+}
+.permission-card[data-state="allowed"] .permission-kicker,
+.permission-card[data-state="allowed"] .permission-status { color: var(--accent); }
+.permission-card[data-state="denied"] .permission-kicker,
+.permission-card[data-state="cancelled"] .permission-kicker,
+.permission-card[data-state="denied"] .permission-status,
+.permission-card[data-state="cancelled"] .permission-status { color: var(--red); }
+.permission-status { color: var(--yellow); font-size: var(--fs-xs); }
+.permission-title { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: var(--fs-sm); }
+.permission-kind {
+  align-self: start;
+  color: var(--text-faint);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.1em;
+}
+.permission-detail {
+  grid-column: 1 / -1;
+  max-height: 220px;
+  margin: 0;
+  padding: 9px 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  border: 1px solid rgba(251, 191, 36, 0.18);
+  border-left: 2px solid rgba(251, 191, 36, 0.55);
+  background: #050a07;
+  font: var(--fs-xs)/1.5 var(--font-mono);
+}
+.permission-locations {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.permission-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.permission-option {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 3px;
+  background: var(--accent-faint);
+  color: var(--accent-strong);
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.permission-option:hover:not(:disabled),
+.permission-option:focus-visible { border-color: var(--accent); background: var(--accent-dim); outline: 2px solid transparent; }
+.permission-option.option-allow_once { color: #031108; border-color: var(--accent); background: var(--accent); }
+.permission-option.option-allow_always { color: var(--yellow); border-color: rgba(251, 191, 36, 0.58); background: rgba(251, 191, 36, 0.08); }
+.permission-option.option-reject_once { color: var(--red); border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.06); }
+/* A kind keeps its own colours under the pointer. The hover rule above
+   out-ranks the three kinds (0,3,0 against 0,2,0), so a hovered button took
+   its dark green tint whatever its kind: Allow once (and Send answer, and a
+   question's choices) showed a near-black label on it, and Allow always and
+   Reject turned green. */
+.permission-option.option-allow_once:hover:not(:disabled) { border-color: var(--accent-strong); background: var(--accent-strong); }
+.permission-option.option-allow_always:hover:not(:disabled) { border-color: var(--yellow); background: rgba(251, 191, 36, 0.16); }
+.permission-option.option-reject_once:hover:not(:disabled) { border-color: var(--red); background: rgba(248, 113, 113, 0.14); }
+.permission-option:disabled { cursor: not-allowed; opacity: 0.58; }
+/* The option a decision took stays at full strength among the dimmed rest. */
+.permission-option[data-chosen]:disabled { opacity: 1; }
+.permission-option:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.permission-error {
+  grid-column: 1 / -1;
+  min-height: 0;
+  color: var(--red);
+  font-size: var(--fs-xs);
+}
+.permission-error:empty { display: none; }
+/* A question from Hermes (its clarify tool): a typed answer, or several choices. */
+.permission-card[data-state="answered"] { border-color: rgba(74, 222, 128, 0.38); border-left-color: var(--accent); }
+.permission-card[data-state="skipped"] { opacity: 0.85; border-color: var(--border); border-left-color: var(--text-faint); }
+.permission-card[data-state="answered"] .permission-kicker,
+.permission-card[data-state="answered"] .permission-status { color: var(--accent); }
+.question-answer {
+  grid-column: 1 / -1;
+  min-height: 52px;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 3px;
+  background: #050a07;
+  color: var(--text);
+  font: 12px/1.5 var(--font-mono);
+}
+.question-answer:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+.question-choices { grid-column: 1 / -1; display: grid; gap: 6px; }
+.question-choice { display: flex; align-items: baseline; gap: 8px; color: var(--text); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.question-note { grid-column: 1 / -1; margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
+/* A run Hermes started itself (a /goal or /loop continuation): no user message above it. */
+.msg.owner-turn-note {
+  max-width: 100%;
+  padding: 4px 2px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.owner-turn-kicker { color: var(--accent); font-family: var(--font-head); font-size: var(--fs-xs); letter-spacing: 0.16em; }
+/* The live run's six cells: model, provider, reasoning, session, edits, context. */
+.agent-turn .run-meta-grid:not(.historical-meta) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.run-plan[hidden],
+.run-thinking[hidden] { display: none; }
+.run-plan-list { margin: 0 0 8px; padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.run-plan-entry { display: flex; gap: 8px; padding: 3px 4px; color: var(--text-muted); overflow-wrap: anywhere; }
+.run-plan-mark { flex: none; width: 1.2em; color: var(--text-faint); }
+.run-plan-entry.status-completed .run-plan-mark { color: var(--accent); }
+.run-plan-entry.status-in_progress { color: var(--text); }
+.run-plan-entry.status-in_progress .run-plan-mark { color: var(--yellow); }
+.run-thinking > summary { cursor: pointer; list-style: none; }
+.run-thinking > summary::-webkit-details-marker { display: none; }
+.run-thinking pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  background: #050a07;
+  border-left: 2px solid var(--accent-dim);
+  font: var(--fs-xs)/1.5 var(--font-mono);
+}
+.agent-run-panel[data-state="approval"] { border-color: rgba(251, 191, 36, 0.58); }
+.agent-run-panel[data-state="approval"] .agent-run-summary { border-left-color: var(--yellow); background: rgba(251, 191, 36, 0.06); }
+.agent-run-panel[data-state="approval"] .run-state { color: var(--yellow); }
+
+@media (max-width: 600px) {
+  .permission-card { grid-template-columns: 1fr; padding: 10px; }
+  .permission-header { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .permission-kind { grid-column: 1; }
+  .permission-actions { display: grid; grid-template-columns: 1fr; }
+  .permission-option { width: 100%; min-height: 42px; }
+}
+
+.final-response {
+  width: 100%;
+  position: relative;
+  background: linear-gradient(110deg, rgba(74, 222, 128, 0.105), var(--surface-2) 48%, var(--surface));
+  border: 1px solid rgba(74, 222, 128, 0.32);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.035), 0 10px 34px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+}
+.final-response[hidden] { display: none; }
+.final-response.just-arrived { animation: final-response-arrival 0.7s ease-out; }
+.final-response-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(74, 222, 128, 0.16);
+  background: rgba(4, 12, 7, 0.54);
+}
+/* The label keeps its width; the model · provider meta beside it wraps instead. */
+.final-response-header > div:first-child { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.final-response-kicker,
+.final-response-header strong {
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.16em;
+  white-space: nowrap;
+}
+.final-response-kicker { color: var(--bg); background: var(--accent); padding: 2px 6px; }
+.final-response-header strong { color: var(--accent-strong); }
+.final-response-actions { display: flex; align-items: center; gap: 9px; min-width: 0; }
+/* It takes the room the header has beside the label, and wraps when that runs
+   out (min-width: 0 here and on .final-response-actions). A 320px cap left
+   "out" alone on a second line with 300px of the header free. */
+.final-response-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+.copy-response-btn,
+.new-response-indicator {
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius);
+  background: var(--accent-faint);
+  color: var(--accent-strong);
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.copy-response-btn { padding: 4px 7px; white-space: nowrap; }
+.copy-response-btn:hover,
+.new-response-indicator:hover { border-color: var(--accent); box-shadow: var(--glow); }
+.final-response-body {
+  padding: 14px 16px 16px;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+.final-response-body > :first-child { margin-top: 0; }
+.final-response-body > :last-child { margin-bottom: 0; }
+.new-response-indicator {
+  position: sticky;
+  z-index: 25;
+  bottom: 72px;
+  align-self: center;
+  margin: -2px auto 8px;
+  padding: 7px 12px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+}
+.new-response-indicator[hidden] { display: none; }
+/* The chat's run in progress, above the chat box (chat.js updateWorkingStrip). */
+.chat-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--warn-dim);
+  border-left: 3px solid var(--yellow);
+  border-radius: var(--radius);
+  background: rgba(255, 189, 56, 0.05);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-working[hidden] { display: none; }
+.chat-working:hover { border-color: var(--yellow); }
+.chat-working-dot { color: var(--yellow); animation: terminal-pulse 1.1s ease-in-out infinite; }
+.chat-working-label {
+  color: var(--yellow);
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.chat-working-activity { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-working-elapsed { color: var(--text-faint); white-space: nowrap; }
+.chat-working[data-state="waiting"] { border-left-color: var(--text-faint); }
+.chat-working[data-state="waiting"] .chat-working-dot { color: var(--text-faint); animation: none; }
+.chat-working[data-state="waiting"] .chat-working-label { color: var(--text-muted); }
+@keyframes terminal-pulse { 50% { opacity: 0.35; } }
+@keyframes final-response-arrival {
+  0% { opacity: 0; transform: translateY(7px); box-shadow: 0 0 0 rgba(74, 222, 128, 0); }
+  45% { box-shadow: 0 0 24px rgba(74, 222, 128, 0.24); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.chat-input {
+  display: flex;
+  gap: 8px;
+  border-top: 1px solid var(--accent-dim);
+  padding-top: 12px;
+  /* flex-start: the slash status box grows the input column; Send and the
+     effort select stay level with the text field instead of re-centring. */
+  align-items: flex-start;
+}
+/* The files going with the next message (chat_files.js), above the box: a
+   chip each. The name gives way; the status and the buttons never wrap. */
+.chat-files-tray {
+  display: grid;
+  gap: 4px;
+  /* Clear of the messages above and of the form's rule below. */
+  margin: 10px 0 8px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.chat-files-tray[hidden] { display: none; }
+.chat-upload {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 3px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+.chat-upload-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.chat-upload-status { color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; }
+.chat-upload-remove { grid-column: 4; }
+.chat-upload-progress { grid-column: 1 / -1; height: 4px; }
+.chat-upload-failed { border-color: var(--danger-line); background: var(--danger-dim); }
+.chat-upload-failed .chat-upload-status { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
+.chat-upload-note { color: var(--yellow); font-family: var(--font-mono); font-size: var(--fs-xs); padding: 2px 2px 0; }
+/* A file dragged over the chat: where it lands. */
+.chat-main.chat-drop-active { outline: 1px dashed var(--accent); outline-offset: 4px; }
+#chat-effort { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+#chat-effort select { width: auto; padding: 6px 8px; align-self: flex-start; }
+/* A long error wraps beside the select; flex-start keeps the select level with
+   the text field while the badge is taller. */
+#chat-effort .badge-red { white-space: normal; overflow-wrap: anywhere; max-width: 260px; }
+/* A send in flight (slash commands such as /insights take seconds): Send turns
+   into a spinner so the press visibly registered; hx-sync drops repeats. */
+.chat-input.htmx-request #chat-send-btn {
+  position: relative;
+  color: transparent;
+  cursor: progress;
+}
+.chat-input.htmx-request #chat-send-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #04130a;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: chat-send-spin 0.8s linear infinite;
+}
+@keyframes chat-send-spin { to { transform: rotate(360deg); } }
+/* A long ?prefill= in full, above the chat box (chat.js showPrefillPreview):
+   as Send will send it, line breaks included. It scrolls in place, so the
+   box and Send stay near. */
+.chat-prefill {
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  max-height: min(220px, 32vh);
+  max-height: min(220px, 32dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+}
+.chat-prefill[hidden] { display: none; }
+.chat-prefill-label {
+  margin-bottom: 4px;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.chat-prefill-text {
+  color: var(--text);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-command-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 180px;
+}
+.chat-command-wrap > input[type="text"],
+.chat-command-wrap > textarea {
+  width: 100%;
+}
+/* The message box: a textarea that wraps a long message onto new lines and
+   grows with it (chat.js fitChatInput) up to about eight lines, then scrolls,
+   as in Discord. One line is as tall as the buttons beside it (31px, see
+   .chat-input .btn), which stay level with its first line. */
+.chat-command-wrap > textarea {
+  display: block;
+  resize: none;
+  overflow-y: auto;
+  min-height: 31px;
+  max-height: calc(8 * 1.3em + 14px);
+  line-height: 1.3;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-command-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(360px, 48vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 8px;
+  background: color-mix(in srgb, var(--surface-2) 96%, black);
+  border: 1px solid rgba(74, 222, 128, 0.32);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), var(--glow);
+}
+.chat-command-menu[hidden] { display: none; }
+.chat-command-menu.opens-below {
+  /* Set by fitMenuToViewport when the input sits too close to the sticky nav. */
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.chat-command-menu.is-empty::after {
+  /* Same words as the status line; the catalog holds every Hermes command. */
+  content: "No command matches";
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  padding: 9px 10px;
+}
+.chat-command-option {
+  appearance: none;
+  /* The menu is a max-height flex column; with overflow:hidden rows would
+     otherwise shrink to slivers (clipped text) instead of the menu scrolling. */
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(112px, 0.8fr) minmax(108px, 0.95fr) minmax(0, 1fr);
+  grid-template-areas: "name signature details";
+  align-items: start;
+  gap: 5px 10px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid rgba(74, 222, 128, 0.08);
+  border-left: 3px solid var(--accent-dim);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  padding: 8px 9px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.chat-command-option:hover,
+.chat-command-option:focus-visible,
+.chat-command-option.is-active {
+  outline: none;
+  background: var(--accent-faint);
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--accent-dim);
+}
+.chat-command-option-command { border-left: 3px solid var(--accent); }
+.chat-command-option-choice { border-left: 3px solid var(--accent-strong); }
+.chat-command-option-integer { border-left: 3px solid var(--yellow); }
+.chat-command-option-custom {
+  border-left: 3px dotted var(--accent-strong);
+  background: var(--accent-faint);
+}
+.chat-command-option-done {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-faint) 72%, transparent);
+}
+.chat-command-option-invalid,
+.chat-command-option-invalid.is-active {
+  border-left: 3px solid var(--red);
+  background: rgba(251, 44, 54, 0.08);
+}
+.chat-command-option-flag {
+  border-left: 3px solid var(--yellow);
+  color: var(--yellow);
+}
+.chat-command-option-skip {
+  border-left: 3px solid var(--text-faint);
+  border-style: dashed;
+}
+.chat-command-option-keep-typing {
+  border-left: 3px solid var(--text-muted);
+  font-style: italic;
+}
+.slash-command-name {
+  font-family: var(--font-mono);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.chat-command-name,
+.chat-command-argument-value {
+  grid-area: name;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+.chat-command-argument-value {
+  color: var(--accent-strong);
+  font-family: var(--font-mono);
+}
+.slash-command-args:empty { visibility: hidden; }
+.slash-command-args {
+  justify-self: stretch;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--yellow);
+  background: var(--warn-dim);
+  border: 1px solid rgba(255, 189, 56, 0.28);
+  border-radius: 2px;
+  padding: 2px 5px;
+}
+.chat-command-signature {
+  grid-area: signature;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+.slash-command-desc {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.chat-command-details {
+  grid-area: details;
+  min-width: 0;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  line-height: 1.4;
+}
+.chat-command-description { color: var(--text-muted); }
+.chat-command-category {
+  color: var(--accent);
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.chat-command-separator { color: var(--text-faint); }
+.chat-command-marker {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0 5px;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  font-style: normal;
+  letter-spacing: 0.08em;
+  line-height: 1.55;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.chat-command-marker.is-current {
+  color: var(--accent-strong);
+  background: var(--accent-faint);
+  border: 1px solid var(--accent-dim);
+}
+.chat-command-marker.is-default {
+  color: var(--yellow);
+  background: var(--warn-dim);
+  border: 1px solid rgba(255, 189, 56, 0.28);
+}
+.availability-available,
+.availability-dashboard,
+.availability-acp { color: var(--accent-strong); }
+.availability-gateway_only,
+.availability-unsupported { color: var(--yellow); }
+.availability-cli_only { color: var(--text-faint); }
+.chat-command-availability {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.chat-command-option.is-unavailable {
+  opacity: 0.68;
+  border-style: dashed;
+}
+.chat-command-option.is-unavailable:hover,
+.chat-command-option.is-unavailable:focus-visible,
+.chat-command-option.is-unavailable.is-active { opacity: 0.94; }
+.chat-command-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-top: 6px;
+  padding: 7px 8px;
+  border: 1px solid rgba(74, 222, 128, 0.18);
+  border-radius: 3px;
+  background: rgba(74, 222, 128, 0.055);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.chat-command-status[hidden] { display: none; }
+.chat-command-status code {
+  color: var(--accent-strong);
+  font-family: var(--font-mono);
+}
+.chat-command-status-label {
+  color: var(--accent);
+  font-family: var(--font-head);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: var(--fs-xs);
+}
+.chat-command-status-label.is-invalid { color: var(--red); }
+.chat-command-status-value,
+.chat-command-status-signature,
+.chat-command-invalid-reason,
+.chat-command-current-argument,
+.chat-command-default,
+.chat-command-status .chat-command-availability {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.chat-command-invalid-reason,
+.chat-command-current-argument { color: var(--text); }
+.chat-command-default { color: var(--yellow); }
+/* Messages a send could not deliver, kept under the box (chat.js
+   showUnsentNote). Each shows two lines of its text: "Put it back" puts all of
+   it back in the box. Grid, not a flex column: on phones the list is capped
+   and scrolls, and a capped flex column squashes its notes instead. */
+.chat-unsent {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+.chat-unsent[hidden] { display: none; }
+.chat-unsent-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "label reason dismiss"
+    "text text text"
+    "put-back put-back put-back";
+  align-items: center;
+  gap: 5px 8px;
+  padding: 7px 8px;
+  border: 1px solid rgba(255, 189, 56, 0.28);
+  border-radius: 3px;
+  background: var(--warn-dim);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.chat-unsent-note .chat-command-status-label { grid-area: label; color: var(--yellow); }
+.chat-unsent-reason { grid-area: reason; min-width: 0; overflow-wrap: anywhere; }
+.chat-unsent-text {
+  grid-area: text;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+.chat-unsent-put-back { grid-area: put-back; justify-self: start; }
+.chat-unsent-dismiss { grid-area: dismiss; }
+/* Send is as tall as the message box and the effort select beside it (31px:
+   their 13px mono text, padding and border). At .btn's own 27.5px its bottom
+   edge sat 3.5px above theirs in the top-aligned row. */
+.chat-input .btn {
+  flex: 0 0 auto;
+  min-height: 31px;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg.streaming .msg-body::after { animation: none; }
+  .chat-working-dot,
+  .sess-dot,
+  .nav-dot { animation: none !important; }
+  .chat-input.htmx-request #chat-send-btn::after { animation: none; }
+}
+/* Up to 960px the input column (and the menu) is narrow: at 761–960px the
+   sessions sidebar is back and leaves it ~280–480px. Three columns left the
+   description ~0–80px wide and rows hundreds of px tall, so rows use the
+   compact two-row layout. With Hermes' catalog, long signatures and
+   descriptions still wrapped rows to 77-163px on phones (one full row in a
+   241px menu) and 78-278px here (three in 360px). A row keeps a line of name
+   and signature and one of details (about 64px, three or more rows); the
+   status line shows the highlighted row's full signature, its availability
+   and an Invalid row's reason. */
+@media (max-width: 960px) {
+  .chat-command-option {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr);
+    grid-template-areas:
+      "name signature"
+      "details details";
+  }
+  .chat-command-details {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .chat-command-signature {
+    justify-self: stretch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 760px) {
+  .chat { grid-template-columns: 1fr; }
+  .chat-side { display: none; }
+  .chat-main { padding-left: 0; }
+  .chat-read { padding-left: 0; }
+  .chat-mobile-sessions {
+    display: block;
+    margin-bottom: 10px;
+  }
+  .chat-command-wrap { isolation: isolate; z-index: 30; }
+  .chat-command-wrap > input[type="text"],
+  .chat-command-wrap > textarea {
+    position: relative;
+    z-index: 1;
+  }
+  .chat-command-menu {
+    max-height: min(300px, 42dvh);
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+  .chat-command-option {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr);
+    grid-template-areas:
+      "name signature"
+      "details details";
+    min-height: 44px;
+    max-width: 100%;
+    overflow: hidden;
+    gap: 4px;
+    padding: 9px 10px;
+    touch-action: manipulation;
+  }
+  .chat-command-status { align-items: flex-start; }
+}
+
+/* ---------- responsive ---------- */
+@media (max-width: 640px) {
+  html, body {
+    max-width: 100%;
+    /* clip, not hidden: hidden on both html and body turns body into a
+       scroll container, which un-sticks the sticky nav. */
+    overflow-x: clip;
+  }
+
+  body { font-size: 13px; }
+
+  /* Six tabs beside the brand take about 430px here (five fitted a 360px
+     phone whole). A phone narrower than that scrolls the bar sideways, and
+     never the page: a tab that shrank to fit instead lost the end of its
+     name ("PROJECT", "BOAR"). */
+  .nav {
+    gap: 2px;
+    padding: 5px 6px;
+    height: auto;
+    min-height: 54px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav-brand {
+    flex: 0 0 auto;
+    margin-right: 1px;
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+  .nav-tab {
+    flex: 0 0 auto;
+    padding: 5px 4px;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  /* Touch targets: a tab, a button and a filter pill are each 44px tall, as
+     Board's already were. */
+  .btn { min-height: 44px; align-content: center; }
+  .btn-group { gap: 6px; }
+  .btn-group .btn { min-height: 44px; padding: 6px 12px; font-size: var(--fs-sm); }
+  /* So are a field, a select and the title a card folds under. */
+  input[type="text"], input[type="search"], select { min-height: 44px; }
+  .fold-card > summary, .chat-jobs-card > summary, .chat-mobile-sessions > summary { min-height: 44px; align-content: center; }
+  /* Two rows of switches keep their 44px hit areas apart. */
+  #sec-connections .row { row-gap: 26px; }
+
+  .page {
+    padding: 10px 8px 36px;
+    gap: 10px;
+    overflow-x: hidden;
+  }
+  .page > *,
+  .home-cols > *,
+  .home-col > *,
+  .grid > *,
+  .grid-wide > *,
+  .row > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .grid,
+  .grid-wide,
+  .row-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .row > * { flex-basis: 100%; }
+
+  .card,
+  .mini-card {
+    min-width: 0;
+    max-width: 100%;
+    padding: 12px 10px;
+    overflow: hidden;
+  }
+  .card-title {
+    letter-spacing: 0.14em;
+    overflow-wrap: anywhere;
+  }
+  .big-number { font-size: 22px; }
+
+  .card,
+  .mini-card,
+  .markdown-body,
+  .muted,
+  .badge,
+  .big-number,
+  .feed-item,
+  .msg,
+  p,
+  li,
+  td,
+  th,
+  code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+
+  .card table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  th,
+  td {
+    padding: 6px 5px;
+  }
+  td[style*="white-space"],
+  th[style*="white-space"] {
+    white-space: normal !important;
+  }
+  /* The tasks table stacks each job (name, then its times, then its buttons)
+     instead of scrolling sideways: the buttons sat off-screen, and every
+     20 s poll reset the sideways scroll. The times carry their own labels. */
+  .card .tasks-table,
+  .tasks-table tbody,
+  .tasks-table tr,
+  .tasks-table td { display: block; }
+  .card .tasks-table { overflow-x: visible; }
+  .tasks-table thead { display: none; }
+  .tasks-table tr { padding: 6px 0; border-bottom: 1px solid rgba(74, 222, 128, 0.07); }
+  .tasks-table tr:last-child { border-bottom: none; }
+  .tasks-table td { padding: 2px 0; border-bottom: none; }
+  .tasks-table td[data-label] { display: inline-block; margin-right: 12px; }
+  /* Remove at the far end of the row, away from Run. */
+  .tasks-table .btn-group { display: flex; flex-wrap: wrap; }
+  .tasks-table .btn-group .btn-danger { margin-left: auto; }
+  .tasks-table .btn-group > div.badge { flex: 1 1 100%; }
+  .tasks-table td[data-label]::before {
+    content: attr(data-label);
+    margin-right: 5px;
+    font-family: var(--font-head);
+    font-size: var(--fs-xs);
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .feed { max-height: none; }
+  .feed-item {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .feed-time {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .btn,
+  .btn-group .btn {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+  .btn-group {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  textarea,
+  select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .modal-backdrop { padding: 10px; }
+  .modal { padding: 14px; }
+  .modal-head { top: -14px; margin-top: -14px; padding-top: 14px; }
+
+  .chat-main,
+  .msgs,
+  .agent-turn,
+  .agent-run-panel,
+  .final-response {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .chat-main { overflow-x: hidden; }
+  /* No overscroll containment: at the chat's top or end a swipe goes on to
+     scroll the page, so a finger on the chat can't trap the page. */
+  /* An empty chat is tall enough to put the message box at the foot of the
+     first screen. */
+  .msgs {
+    min-height: calc(100dvh - 505px);
+    max-height: min(72vh, 720px);
+    max-height: min(72dvh, 720px);
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .msg.user {
+    max-width: 92%;
+    padding: 10px 11px;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .msg.user .msg-body.mobile-scroll {
+    max-height: 34vh;
+    max-height: 34dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-right: 3px;
+  }
+
+  .agent-run-summary {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto;
+    gap: 4px 8px;
+    min-height: 58px;
+    padding: 10px 9px;
+  }
+  .agent-run-summary::after {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .run-state { grid-column: 1; grid-row: 1; }
+  .run-elapsed { grid-column: 2; grid-row: 1; }
+  .run-summary-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.35;
+  }
+  .agent-run-body {
+    max-height: 68vh;
+    max-height: 68dvh;
+    overflow-y: auto;
+    padding: 10px 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .run-meta-grid,
+  .agent-turn .run-meta-grid:not(.historical-meta) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .run-meta-grid strong { font-size: 12px; }
+  /* A thumb-sized Stop. */
+  .run-stop-btn { min-height: 40px; padding: 8px 16px; }
+
+  .tool-timeline.mobile-scroll {
+    display: flex;
+    flex-direction: column;
+    max-height: 44vh;
+    max-height: 44dvh;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-gutter: stable;
+    border: 1px solid rgba(74, 222, 128, 0.12);
+    border-bottom: 0;
+  }
+  .tool-event {
+    flex: 0 0 auto;
+    min-height: 56px;
+    background: rgba(74, 222, 128, 0.025);
+  }
+  .tool-event > summary {
+    grid-template-columns: 34px 24px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "index status title duration"
+      ". kind kind kind";
+    gap: 3px 6px;
+    min-height: 56px;
+    padding: 9px 7px;
+    font-size: 13px;
+    line-height: 1.35;
+    touch-action: manipulation;
+  }
+  .tool-index { grid-area: index; }
+  .tool-status-icon { grid-area: status; font-size: 15px; }
+  .tool-kind { grid-area: kind; font-size: var(--fs-xs); }
+  .tool-title {
+    grid-area: title;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .tool-duration { grid-area: duration; white-space: nowrap; }
+  .tool-note {
+    flex: 0 0 auto;
+    padding: 9px 7px;
+    font-size: 12px;
+  }
+  .tool-detail {
+    margin: 0 7px 10px;
+    max-height: 32vh;
+    max-height: 32dvh;
+    overflow: auto;
+    padding: 10px;
+    font-size: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .run-live-output pre {
+    max-height: 28vh;
+    max-height: 28dvh;
+    padding: 10px;
+    font-size: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .final-response-header.mobile-stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 9px;
+    padding: 10px;
+  }
+  .final-response-header.mobile-stack > div:first-child {
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+  .final-response-kicker,
+  .final-response-header strong { white-space: nowrap; }
+  .final-response-actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .final-response-meta {
+    max-width: 62%;
+    font-size: var(--fs-xs);
+    text-align: left;
+  }
+  .copy-response-btn {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+  .final-response-body {
+    padding: 12px;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  /* The box on a row of its own; effort, Attach and Send share the next
+     one (they were three full-width rows, which left 233px for the chat). */
+  .chat-input {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+  .chat-command-wrap {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .chat-command-wrap > input[type="text"],
+  .chat-command-wrap > textarea {
+    min-height: 48px;
+    font-size: 16px;
+  }
+  /* One line of 16px text centred in the 48px box; more lines grow it. */
+  .chat-command-wrap > textarea {
+    padding-top: 12px;
+    padding-bottom: 12px;
+    max-height: calc(8 * 1.3em + 26px);
+  }
+  .chat-input .btn {
+    flex: 0 0 auto;
+    min-height: 48px;
+    padding-left: 16px;
+    padding-right: 16px;
+    font-size: 14px;
+  }
+  .chat-input #chat-send-btn { flex: 1.4 1 96px; }
+  /* A few notes of unsent messages scroll in place: Send stays near the box. */
+  .chat-unsent {
+    max-height: min(220px, 35dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .chat-unsent-note .copy-btn { min-height: 36px; }
+  .chat-command-menu {
+    max-height: min(300px, 42dvh);
+    overflow-x: hidden;
+  }
+  .chat-command-option {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr);
+    grid-template-areas:
+      "name signature"
+      "details details";
+    min-height: 44px;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .chat-command-option .slash-command-desc {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* A saved note or an error wraps under the select, inside its column. */
+  #chat-effort {
+    flex: 1 1 96px;
+    min-width: 0;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  #chat-effort select { width: 100%; min-height: 48px; }
+  .msg { max-width: 100%; }
+
+  .project-card-head,
+  .project-card-foot,
+  .widget-card-head,
+  .projects-head-actions,
+  .calc-form {
+    flex-wrap: wrap;
+  }
+  .webui-link-button {
+    font-size: 12px;
+    letter-spacing: 0.12em;
+  }
+}
+
+/* ---------- projects page & widgets ---------- */
+[x-cloak] { display: none !important; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.page-title {
+  /* the page's h1 */
+  margin: 0;
+  font-weight: 400;
+  font-family: var(--font-head);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.projects-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.projects-head-actions { display: flex; gap: 8px; }
+.projects-grid { align-items: start; }
+.project-card { cursor: pointer; }
+.project-card:hover { border-color: rgba(74, 222, 128, 0.35); }
+.project-card.expanded { grid-column: 1 / -1; cursor: default; }
+/* An error card in a /projects card's place has its class (main.py
+   unhandled_error), but it isn't a card to click. */
+.error-card.project-card { cursor: auto; }
+.error-card.project-card:hover { border-color: rgba(251, 44, 54, 0.4); }
+.project-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.project-desc { margin-top: 4px; }
+.project-card-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: var(--fs-sm);
+}
+.expand-hint { color: var(--accent); }
+/* The controls of an expanded project card / project modal, in a <fieldset>
+   that an action re-rendering the whole card locks while it is pending
+   (static/js/project-card.js). No box of its own, and no min-content floor,
+   which kept a fieldset from shrinking at phone width. */
+.card-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+/* Task rows in an expanded project card / project modal: checkbox, text, and
+   the editor's ✎ / ✕ (faint until the row is hovered or focused). The task
+   buttons (✎, ✕, Add, Save, Cancel) are at least 24 px square (WCAG 2.5.8),
+   44 px at phone width (below), with room between ✎ and ✕. */
+.project-task { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.project-task > input[type="checkbox"] { flex-shrink: 0; }
+.project-task-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.project-task-actions { display: flex; gap: 8px; flex-shrink: 0; }
+@media (hover: hover) {
+  .project-task-actions { opacity: 0.45; }
+  .project-task:hover .project-task-actions,
+  .project-task:focus-within .project-task-actions { opacity: 1; }
+}
+.project-task-btn { min-width: 24px; min-height: 24px; padding: 3px 8px; font-size: var(--fs-xs); }
+.project-task-rename,
+.project-task-add { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.project-task-add { margin-top: 6px; }
+.project-task-rename input[type="text"],
+.project-task-add input[type="text"] { flex: 1; min-width: 0; padding: 3px 8px; font-size: var(--fs-md); }
+.widget-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+  align-items: start;
+}
+.widget-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.widget-title { font-family: var(--font-head); font-size: var(--fs-xs); letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+.widget-remove { padding: 1px 7px; font-size: var(--fs-xs); }
+.widget-note { white-space: pre-wrap; font-size: var(--fs-md); }
+.widget-link { word-break: break-all; font-size: var(--fs-md); }
+.widget-source { margin-top: 6px; font-size: var(--fs-xs); }
+.widget-chart-legend { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.widget-chart-asset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--fs-md); }
+.chart-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.chart-svg { width: 100%; height: 72px; display: block; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chart-note { font-size: var(--fs-xs); margin-top: 3px; }
+/* A range in flight (a cold fetch takes ~2 s): the clicked button shows it is
+   loading and the chart it will replace dims. */
+.widget-chart .btn-group .btn.htmx-request { cursor: progress; }
+.widget-chart .btn-group .btn.htmx-request::after { content: "…"; }
+.widget-chart:has(.btn.htmx-request) .chart-svg { opacity: 0.5; }
+/* The Economics tab's hashrate chart (partials/economics_chart.html,
+   js/econ-chart.js). The SVG keeps its height and stretches sideways
+   (preserveAspectRatio "none", strokes that don't scale), so a narrow card
+   squeezes the line and never the type: the labels and the crosshair's dots
+   are HTML over it, placed in percent of its 640 x 164 box. */
+.econ-chart-panel { container-type: inline-size; }
+.econ-chart-ranges { margin-bottom: 8px; }
+/* One line held open, two where a reading may wrap: the chart under it
+   doesn't move when a reading starts or ends. */
+.econ-chart-readout { min-height: 18px; margin-bottom: 4px; font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.econ-chart-hint { color: var(--text-muted); }
+.econ-chart {
+  position: relative;
+  height: 164px;
+  /* The y labels sit left of the plot, which starts 44/640 (6.875%) in:
+     under ~490px that is short of the 34px "1000" and its gap need, so a
+     narrow chart starts further in by the difference. */
+  margin-left: max(0px, calc(36px - 7.38%));
+  /* A sideways drag reads points; an up-and-down one still scrolls. */
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.econ-chart-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.econ-chart-grid { stroke: var(--border); stroke-width: 1px; }
+.econ-chart-grid-base { stroke: var(--border-control); }
+.econ-chart-area { fill: var(--accent-faint); }
+.econ-chart-line,
+.econ-chart-device { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.econ-chart-line { stroke: var(--accent); stroke-width: 2px; }
+/* Dashed as well as paler: the device's line differs by more than colour. */
+.econ-chart-device { stroke: var(--text); stroke-width: 1.5px; stroke-dasharray: 5 4; }
+.econ-chart-cross { stroke: var(--text-muted); stroke-width: 1px; visibility: hidden; }
+.econ-chart-dot {
+  position: absolute;
+  /* The SVG circle of r 4.5 and a 2px stroke it stands for; the ring in
+     the card's colour sets it off the line it sits on. */
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  visibility: hidden;
+  z-index: 1;
+}
+/* The device's is a ring round the total's (with one device the two meet),
+   as its line is dashed beside the total's solid one. */
+.econ-chart-dot-device { width: 17px; height: 17px; border-color: var(--text); background: none; z-index: 0; }
+.econ-chart-dot[hidden] { display: none; }
+.econ-chart.is-reading .econ-chart-cross,
+.econ-chart.is-reading .econ-chart-dot { visibility: visible; }
+.econ-chart-ticks { position: absolute; inset: 0; pointer-events: none; }
+.econ-chart-tick { position: absolute; font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1; color: var(--text-muted); white-space: nowrap; }
+.econ-chart-ytick { margin-right: 6px; transform: translateY(-50%); }
+.econ-chart-unit { transform: none; }
+.econ-chart-xtick { transform: translateX(-50%); }
+.econ-chart-xtick-end { transform: translateX(-100%); }
+.econ-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: var(--fs-sm); color: var(--text-muted); }
+.econ-chart-key { display: inline-flex; align-items: center; gap: 6px; }
+.econ-chart-key svg { width: 18px; height: 6px; overflow: visible; }
+.econ-chart-empty { margin: 0; }
+/* A range in flight: the button says so and the chart it replaces dims. */
+.econ-chart-ranges .btn.htmx-request { cursor: progress; }
+.econ-chart-ranges .btn.htmx-request::after { content: "…"; }
+.econ-chart-panel:has(.btn.htmx-request) .econ-chart { opacity: 0.5; }
+@container (max-width: 480px) {
+  .econ-chart-readout { min-height: 36px; }
+  /* "Mon 14:00" four times over is wider than a phone's chart. */
+  .econ-chart-xticks-long .econ-chart-xtick:nth-child(even) { display: none; }
+}
+.calc-form { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+/* Two classes, to beat the shared input[type="number"] rule's width: 100%.
+   Wide enough for "1000000" beside the spin buttons, with the shared padding. */
+.calc-form .calc-hashrate { width: 110px; }
+.calc-table { width: 100%; margin: 4px 0; }
+.calc-table td, .calc-table th { padding: 3px 6px; }
+.calc-pool-line { font-size: var(--fs-xs); margin-top: 4px; }
+.calc-details { margin-top: 6px; font-size: var(--fs-sm); }
+.calc-details summary { cursor: pointer; }
+.calc-error { font-size: var(--fs-sm); margin-top: 4px; color: var(--yellow); }
+@media (max-width: 640px) {
+  .project-card.expanded .row > * { flex-basis: 100%; }
+  .widget-grid { grid-template-columns: 1fr; }
+  .project-task-actions { gap: 12px; }
+  .project-task-btn { min-width: 44px; min-height: 44px; }
+  .project-task-rename input[type="text"],
+  .project-task-add input[type="text"] { min-height: 44px; }
+}
+
+/* ---------- repos page (cards like the projects page's) ---------- */
+.repos-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 12px;
+}
+#repos-page-status > * { margin-bottom: 12px; }
+.repos-notice code { font-family: var(--font-mono); color: var(--accent-strong); }
+.repo-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+}
+/* A collapsed card's one-line summary: two lines at most, so the grid stays even. */
+.repo-summary-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.repo-bug-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.repo-tabs { margin-top: 12px; }
+.repo-tab-buttons { margin-bottom: 12px; }
+.repo-description { margin-bottom: 8px; }
+.repo-tech { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.repo-scan-meta { margin: 8px 0 12px; }
+.repo-bugs-title { margin-top: 14px; }
+.repo-bug-list { display: flex; flex-direction: column; gap: 10px; }
+.repo-bug-major { border-left: 2px solid var(--red); }
+.repo-bug-minor { border-left: 2px solid var(--yellow); }
+.repo-bug-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.repo-bug-head strong { min-width: 0; overflow-wrap: anywhere; }
+.repo-bug-location { font-size: var(--fs-sm); color: var(--accent-strong); margin-top: 4px; overflow-wrap: anywhere; }
+/* A readable measure: in a wide card a bug's text ran 180 characters a line. */
+.repo-bug-text { margin-top: 6px; max-width: 80ch; }
+.repo-bug-text > :first-child { margin-top: 0; }
+.repo-bug-text > :last-child { margin-bottom: 0; }
+.repo-bug-label {
+  margin-top: 8px;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.repo-bug-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.repo-bug-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.repo-resolved { margin-top: 14px; font-size: var(--fs-md); }
+.repo-resolved summary { cursor: pointer; color: var(--text-muted); }
+.repo-resolved ul { margin: 8px 0 0; padding-left: 18px; }
+.repo-resolved li { margin-bottom: 4px; }
+@media (max-width: 640px) {
+  .repo-bug-foot { flex-direction: column; align-items: flex-start; }
+  /* Touch targets as tall as the other phone controls' (.project-task-btn):
+     Overview / Bugs were 80x21 and the Resolved summary 337x20. A button
+     centres its label; the summary's padding does (it keeps its marker). */
+  .repo-tab-buttons .btn { min-height: 44px; }
+  .repo-resolved summary { min-height: 44px; padding: 12px 0; }
+}
+
+/* ---------- board page ---------- */
+/* The nav has six tabs (Board the fifth, Economics the sixth). The full bar
+   is about 920px wide: five took about 770px, and Economics adds its nine
+   letters, its padding and a gap (about 150px). Between a phone's bar
+   (640px and under) and that width the tabs are set closer, or the last ran
+   off the page and the page scrolled sideways. Set that way, six take about
+   710px, so from 641 to 760px they sit closer still (about 580px). Should a
+   font draw them wider than that, the bar scrolls sideways there, as a
+   phone's does, and the page still doesn't. */
+@media (min-width: 641px) and (max-width: 960px) {
+  .nav { gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  .nav-brand { flex: 0 0 auto; white-space: nowrap; }
+  .nav-tab { flex: 0 0 auto; white-space: nowrap; padding: 6px 10px; letter-spacing: 0.14em; }
+}
+@media (min-width: 641px) and (max-width: 760px) {
+  .nav { gap: 4px; padding: 0 12px; }
+  .nav-brand { letter-spacing: 0.08em; }
+  .nav-tab { padding: 6px; letter-spacing: 0.08em; }
+}
+/* The narrowest phones (320px): the brand drops its mark and the tabs sit
+   closer still, so five of the six are in view and the bar scrolls for the
+   sixth (all six take about 380px even so). */
+@media (max-width: 359px) {
+  .nav-brand { font-size: 13px; }
+  .nav-brand::before { content: none; }
+  .nav .nav-tab { padding: 5px 2px; }
+}
+/* A card's dialog loads here (templates/board.html). The slot itself takes no
+   place in the page's column, so the page doesn't shift by a gap when a
+   dialog opens; an error card in it does, where the slot is. */
+#board-modal { display: contents; }
+.board-note { align-self: flex-start; }
+/* Three columns side by side. A column is no card of its own: its cards sit
+   on the page, so nothing is a card inside a card. */
+.board-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.board-col {
+  min-width: 0;
+  padding: 8px;
+  border: 1px dashed transparent;
+  border-radius: var(--radius);
+}
+/* Where a dragged card would land (static/js/board.js). */
+.board-col.is-drop-target { border-color: var(--accent); background: var(--accent-faint); }
+.board-col-head { margin-bottom: 8px; }
+.board-col-cards { display: flex; flex-direction: column; gap: 8px; }
+.board-col-empty { margin: 0; padding: 10px 2px; }
+/* Where a column or the archive is cut short: its next page loads in place
+   of this (board_show_more.html). A phone's .btn is a 44px target. */
+.board-show-more { width: 100%; }
+.board-archive .board-show-more { margin-top: 10px; }
+.board-card { padding: 10px 12px; }
+.board-card[draggable="true"] { cursor: grab; }
+.board-card.is-dragging { opacity: 0.5; }
+.board-card-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+/* The card's title opens its dialog: a button that reads as the title. */
+.board-card-open {
+  display: block;
+  width: 100%;
+  margin: 6px 0 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.board-card-open:hover { color: var(--accent-strong); }
+.board-card-next {
+  margin: 4px 0 0;
+  font-size: var(--fs-md);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.board-card-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 6px; }
+.board-card-meta .mono { overflow-wrap: anywhere; }
+.board-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.board-card .board-card-actions .btn { padding: 3px 9px; font-size: var(--fs-xs); min-height: 26px; }
+.board-archived-count { margin: 0; }
+/* The columns' jump links are for the stacked columns of a phone (below). */
+.board-jump { display: none; }
+
+/* A card's dialog, and the New card and Edit forms. */
+.board-dialog { outline: none; }
+.board-dialog-form { max-width: 600px; }
+.board-dialog-title { min-width: 0; overflow-wrap: anywhere; }
+.board-dialog .modal-head .btn { flex-shrink: 0; }
+.project-card { scroll-margin-top: 60px; }
+.board-dialog-actions { margin: 14px 0 4px; }
+/* Edit, Archive and Delete at the row's far end, apart from the moves. */
+.board-actions-rest { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.board-actions-rest:first-child { margin-left: 0; }
+/* The linking fields of a card's form, folded (board_card_fields.html). */
+.board-more { margin: 12px 0 2px; border-top: 1px solid var(--border); padding-top: 10px; }
+.board-more > summary { list-style: none; cursor: pointer; min-height: 28px; align-content: center; font-size: var(--fs-md); }
+.board-more > summary::-webkit-details-marker { display: none; }
+.board-more > summary::before { content: "▸"; display: inline-block; margin-right: 8px; color: var(--accent); transition: transform 0.18s ease; }
+.board-more[open] > summary::before { transform: rotate(90deg); }
+.board-more > summary .muted { margin-left: 6px; }
+.field-label {
+  display: block;
+  margin: 12px 0 4px;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.board-dialog textarea { resize: vertical; }
+.board-dialog .markdown-body > :first-child { margin-top: 0; }
+.board-dialog .markdown-body > :last-child { margin-bottom: 0; }
+.board-fields-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.board-links { margin: 0; padding-left: 18px; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.board-links li { margin-bottom: 2px; }
+.board-assign-row { display: flex; gap: 8px; align-items: center; }
+.board-assign-row select { max-width: 260px; }
+/* The operator's sign-in (board_operator.html), with Board tokens on: a token's
+   width, not the page's. */
+#board-operator input { max-width: 360px; min-width: 0; }
+/* On a phone the field gives way, so the button's label stays on one line. */
+#board-operator .btn { flex: none; white-space: nowrap; }
+.board-comments .feed-item { align-items: flex-start; }
+.board-comment-body { min-width: 0; flex: 1 1 auto; }
+
+/* A card's Send step (board_card_send.html): one bordered row per agent,
+   the whole row its radio's label; the picked one marked with the accent,
+   one that can't be sent to muted. Long reasons and addresses wrap. */
+.board-send-targets { border: 0; margin: 0; padding: 0; min-width: 0; }
+.board-send-target {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.board-send-target input[type="radio"] { flex-shrink: 0; margin: 2px 0 0; accent-color: var(--accent); }
+.board-send-target:has(input:checked) { border-color: var(--accent); background: var(--accent-faint); }
+.board-send-target:has(input:focus-visible) { outline: 1px solid var(--accent); outline-offset: 1px; }
+.board-send-target.is-off { cursor: default; color: var(--text-muted); }
+.board-send-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.board-send-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.board-send-name { font-size: var(--fs-md); font-weight: 700; overflow-wrap: anywhere; }
+.board-send-about,
+.board-send-status { min-width: 0; overflow-wrap: anywhere; }
+.board-send-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+/* The prompt as it would be sent: wraps, and scrolls inside past a few lines. */
+.board-send-preview {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+/* A send on its way (it may take a while to reach another machine): Send
+   says so, and a second press is dropped (the form's hx-sync). */
+.board-send-form.htmx-request #board-send-submit { opacity: 0.6; cursor: progress; }
+.board-send-form.htmx-request #board-send-submit::after { content: "…"; }
+/* The Sent view (board_card_sent.html): who has the card now, and how to follow it. */
+.board-sent-what,
+.board-sent-warning { margin: 0 0 8px; overflow-wrap: anywhere; }
+
+/* The archive, under the columns. */
+.board-archive > summary { cursor: pointer; margin-bottom: 0; }
+.board-archive[open] > summary { margin-bottom: 10px; }
+.board-archived-row { flex-wrap: wrap; align-items: center; }
+.board-archived-title { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; min-width: 0; }
+.board-archived-row .board-card-open { width: auto; margin: 0; }
+.board-archived-row .board-card-actions { margin-top: 0; }
+
+@media (max-width: 640px) {
+  /* One column at a time, top to bottom: side by side each would be 100px
+     wide, and a sideways scroller would jump back at every refresh. */
+  .board-cols { grid-template-columns: minmax(0, 1fr); }
+  .board-col { padding: 0; scroll-margin-top: 110px; }
+  .board-jump {
+    display: flex;
+    gap: 6px;
+    position: sticky;
+    top: 46px;
+    z-index: 5;
+    padding: 6px 0;
+    background: var(--bg);
+  }
+  .board-jump .btn { flex: 1 1 0; min-height: 44px; padding: 6px 4px; text-align: center; align-content: center; }
+  /* Touch targets as tall as the other phone controls'. */
+  .board-card-open { min-height: 44px; }
+  .board-card .board-card-actions .btn,
+  .board-dialog .btn,
+  .board-archived-row .btn { min-height: 44px; padding: 6px 14px; font-size: var(--fs-sm); align-content: center; }
+  .board-dialog input[type="text"], .board-dialog select { min-height: 44px; }
+  #board-operator input { min-height: 44px; }
+  .board-fields-2 { grid-template-columns: minmax(0, 1fr); }
+  .board-archive > summary { min-height: 44px; align-content: center; }
+  /* The moves first; Edit, Archive and Delete on a row of their own. */
+  .board-actions-rest { flex: 1 1 100%; margin-left: 0; }
+  .board-more > summary { min-height: 44px; }
+  /* The Send step: a row is its radio's hit area (its label), and it, the
+     message box, Send and Back are as tall as the other controls (the Sent
+     view's buttons are .board-dialog .btn, above). */
+  .board-send-target,
+  #board-send-note,
+  #board-send-submit,
+  #board-send-back { min-height: 44px; }
+  .board-send-target { align-items: center; }
+  .board-send-target input[type="radio"] { width: 20px; height: 20px; margin: 0; }
+}
+
+/* ---------- economics page ---------- */
+/* A chat with nothing in it yet (hermes.html #chat-empty, the sibling after
+   #chat-msgs): what the box is for and three prompts to start from, in place
+   of a blank box. Not on a phone, where the empty chat is sized to put the
+   message box on the first screen. It fades in after a moment, so a chat
+   being put back as the page opens doesn't flash it. */
+.chat-empty { display: none; }
+@media (min-width: 641px) {
+  #chat-msgs:empty { flex: 0 0 auto; height: 0; min-height: 0; padding: 0; }
+  #chat-msgs:empty + .chat-empty {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 300px;
+    padding: 20px;
+    text-align: center;
+    color: var(--text-muted);
+    animation: chat-empty-in 0.2s ease-out 0.35s both;
+  }
+  .chat-empty-title {
+    margin: 0;
+    font-family: var(--font-head);
+    font-size: var(--fs-md);
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .chat-empty p { margin: 0; max-width: 640px; }
+  .chat-empty kbd {
+    font-family: var(--font-mono);
+    border: 1px solid var(--border-control);
+    border-radius: 3px;
+    padding: 0 5px;
+    color: var(--accent-strong);
+  }
+  .chat-empty-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; max-width: 760px; }
+  .chat-empty-starters .btn { text-transform: none; letter-spacing: 0; font-family: var(--font-body); font-size: var(--fs-md); color: var(--text); }
+}
+@keyframes chat-empty-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  #chat-msgs:empty + .chat-empty { animation: none; }
+}
+
+/* ============================================================
+   Desktop redesign (2026-12-11). Everything here is for a screen at least
+   1100px wide; narrower screens keep the rules above as they were.
+   - The page grows to 1640px (it stopped at 1240px, which left a third of a
+     1920px screen empty), and the nav's content lines up with it.
+   - Home: Stack sits under Projects, so the two columns end near level and
+     Projects no longer stretches into an empty box; from 1600px Skills has a
+     third column.
+   - Hermes: Connections is a strip beside the agent switch, the chat is as
+     tall as the window, and the chat list is wider with one line per title.
+   - The slash menu shows one line per command.
+   - /projects and /repos: one open card sits beside the list (static/js/split.js).
+   ============================================================ */
+@media (min-width: 1100px) {
+  .page { max-width: 1640px; }
+  .nav {
+    padding-left: max(20px, calc((100% - 1640px) / 2 + 20px));
+    padding-right: max(20px, calc((100% - 1640px) / 2 + 20px));
+  }
+
+  /* --- Home. The side column's three cards become grid items of their own
+     (display: contents), so Stack can sit under the main column. The main
+     column spans rows 1-2 and Stack takes row 3; Memory takes row 1 and
+     Skills rows 2-3. Row 2 is the flexible one: whatever the main column is
+     taller than Memory by goes there, and Skills (its list scrolls) fills
+     it. --- */
+  .home-cols { grid-template-rows: auto minmax(0, 1fr) auto; }
+  .home-cols > .home-col-side { display: contents; }
+  .home-cols > .home-col:first-child { grid-column: 1; grid-row: 1 / span 2; }
+  .home-cols #sec-memory { grid-column: 2; grid-row: 1; }
+  .home-cols #sec-skills { grid-column: 2; grid-row: 2 / span 2; }
+  .home-cols #sec-stack { grid-column: 1; grid-row: 3; }
+  .home-cols #sec-tasks { grid-row: 4; }
+  .home-cols #sec-activity { grid-row: 5; }
+  /* Stack is in the wide column here: its four groups go 4-up again. */
+  .home-cols #sec-stack .row-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+  /* --- Hermes: the agent switch and Connections share one line (.hermes-top,
+     hermes.html). Connections is a strip, not a card: its switches change
+     rarely, and the card pushed the chat 90px down. What an action leaves in
+     it (an error, Apply, "Gateway restarted") wraps onto the strip. --- */
+  .hermes-top { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .hermes-top > .agent-bar { margin-bottom: 0; }
+  .hermes-top > #sec-connections { flex: 1 1 420px; min-width: 0; }
+  .hermes-top > #sec-connections > .card:not(.error-card) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 22px;
+    padding: 4px 2px;
+    background: none;
+    border-color: transparent;
+  }
+  .hermes-top > #sec-connections > .card:not(.error-card) > .card-title { margin: 0; color: var(--text-muted); }
+  .hermes-top > #sec-connections > .card:not(.error-card) > .card-title::before { content: none; }
+  .hermes-top > #sec-connections > .card:not(.error-card) > .badge { margin-bottom: 0 !important; }
+  .hermes-top > #sec-connections > .card:not(.error-card) > .row { flex: 1 1 auto; gap: 8px 18px; }
+
+  /* --- Hermes chat (.chat-live: the chat that can be sent to). The messages
+     are as tall as the window allows, whatever they hold, so the message box
+     sits at the foot of the screen; the list beside them is as tall as the
+     column they are in, and scrolls. --- */
+  .chat { grid-template-columns: 330px minmax(0, 1fr); }
+  /* min- and max-height, not height: .msgs is a flex item with a zero basis,
+     which a height would not override. */
+  .chat-live .msgs {
+    min-height: max(440px, calc(100vh - 262px));
+    min-height: max(440px, calc(100dvh - 262px));
+    max-height: max(440px, calc(100vh - 262px));
+    max-height: max(440px, calc(100dvh - 262px));
+  }
+  .chat-live .chat-side { max-height: none; }
+  .chat-live #chat-msgs:empty { min-height: 0; max-height: 0; }
+  .chat-live #chat-msgs:empty + .chat-empty {
+    flex: 0 0 auto;
+    height: max(440px, calc(100vh - 262px));
+    height: max(440px, calc(100dvh - 262px));
+  }
+  .chat-live #chat-sessions { flex: 1 1 0; }
+  /* One line for a chat's title and one for its details: at two and three
+     lines each the list showed eight chats. The whole title is the row's
+     tooltip (chat_sessions.html). */
+  .chat .sess { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 7px 10px; }
+  .chat .sess time { overflow: hidden; text-overflow: ellipsis; }
+
+  /* --- Slash menu: one line per command (a row was three lines tall, so
+     four of the commands showed). The category and "Runs in …" note are in
+     the status line under the box for the row the arrow keys are on; a
+     command that can't run here still says so in its row. --- */
+  .chat-command-menu { max-height: min(460px, 58vh); gap: 0; padding: 4px; }
+  .chat-command-option {
+    grid-template-columns: 150px 210px minmax(0, 1fr);
+    align-items: center;
+    padding: 5px 9px;
+    border-color: transparent;
+    border-left-width: 2px;
+    border-radius: 2px;
+    background: none;
+  }
+  .chat-command-option .chat-command-name,
+  .chat-command-option .chat-command-argument-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-command-option .slash-command-args {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--text-faint);
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chat-command-option .chat-command-details { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
+  .chat-command-option .chat-command-description { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .chat-command-option .chat-command-details > :not(.chat-command-description) { flex: 0 0 auto; }
+  .chat-command-option .chat-command-separator,
+  .chat-command-option .chat-command-category,
+  .chat-command-option:not(.is-unavailable) .chat-command-availability { display: none; }
+
+  /* --- /projects and /repos: one open card beside the list (.is-split and
+     --split-rows are set by static/js/split.js). The other cards keep a
+     column of their own; the open one spans its rows and a last flexible
+     one, which takes what it is taller by. A card being collapsed to make
+     room for another (.is-leaving) is out of the way at once. --- */
+  .projects-grid.is-split {
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-rows: repeat(var(--split-rows, 1), auto) minmax(0, 1fr);
+  }
+  .projects-grid.is-split > * { grid-column: 1; }
+  .projects-grid.is-split > .project-card.expanded { grid-column: 2; grid-row: 1 / -1; }
+  .projects-grid > .project-card.expanded.is-leaving { display: none; }
+  /* A column longer than the window: the open card stays in view as the page
+     scrolls, and scrolls by itself when it is taller than the window. */
+  .projects-grid.is-split.is-long > .project-card.expanded {
+    position: sticky;
+    top: 66px;
+    max-height: calc(100vh - 80px);
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+  }
+}
+@media (min-width: 1100px) and (max-width: 1599px) {
+  .home-cols { grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); }
+}
+/* Small text is one step larger once the page is wider than it used to be
+   (from 1360px it has at least 1320px to itself): two thirds of Home's text
+   was 11 or 12px, on screens with room to spare. Every small size is one of
+   these steps, so they move together; below 1360px nothing changes. */
+@media (min-width: 1360px) {
+  :root {
+    --fs-xs: 12px;
+    --fs-sm: 13px;
+    --fs-md: 14px;
+    --fs-base: 15px;
+  }
+}
+@media (min-width: 1600px) {
+  /* Three columns: main | Memory over Stack | Skills. Row 2 is the flexible
+     one again: Stack sits right under Memory and the other two columns'
+     extra height goes below it. */
+  .home-cols { grid-template-columns: minmax(0, 5fr) minmax(0, 3fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr); }
+  .home-cols > .home-col:first-child { grid-row: 1 / span 2; }
+  .home-cols #sec-stack { grid-column: 2; grid-row: 2; align-self: start; }
+  .home-cols #sec-skills { grid-column: 3; grid-row: 1 / span 2; }
+  .home-cols #sec-tasks { grid-row: 3; }
+  .home-cols #sec-activity { grid-row: 4; }
+  .home-cols #sec-stack .row-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* The Economics tab (templates/economics.html, partials/economics_*.html;
+   the hashrate chart's own rules are .econ-chart's). Status colours come
+   from the shared badges and dots, and a negative net's red is set where it
+   is drawn (economics_macros.html): nothing here names one. */
+/* The dialogs' slot takes no place in the page's column, as #board-modal. */
+#econ-modal { display: contents; }
+
+/* The balance and the two lists. Figures sit in one right-aligned column
+   of tabular digits. A table too wide for a phone scrolls inside its own
+   box, as the Cost card's does (.cost-models-scroll), and never the page. */
+.econ-scroll { max-width: 100%; overflow-x: auto; }
+.econ-scroll:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.econ-table th,
+.econ-table td { overflow-wrap: normal; }
+/* Only a name breaks anywhere: a long one wraps, a figure never does. */
+.econ-table td:first-child { overflow-wrap: anywhere; min-width: 8em; }
+.econ-table .econ-num {
+  text-align: right;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+/* A row's own heading (Costs, Income, Net, Total) reads as its cells do,
+   not as the small capitals of a column's. */
+.econ-table tbody th {
+  padding: 7px 8px;
+  font-family: inherit;
+  font-size: var(--fs-md);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text);
+  border-bottom: 1px solid var(--accent-faint);
+}
+.econ-table tr:last-child th { border-bottom: none; }
+/* Total and Net: over .econ-table tbody th's weight. */
+.econ-table .econ-total th,
+.econ-table .econ-total td { border-top: 1px solid var(--accent-dim); font-weight: 600; }
+.econ-negative { font-weight: 600; }
+.econ-notice,
+.econ-empty { margin-bottom: 10px; }
+.econ-formula { margin-top: 8px; }
+.econ-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+/* Edit and Remove at a row's end; a refused Remove says why under them. */
+.econ-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.econ-row-actions .btn { padding: 3px 9px; font-size: var(--fs-xs); min-height: 26px; }
+.econ-remove { display: contents; }
+.econ-row-actions .form-error { flex-basis: 100%; text-align: right; }
+.econ-row-actions .form-error:empty { display: none; }
+
+/* The add and edit dialogs (economics_dialog.html). */
+.econ-dialog { max-width: 520px; outline: none; }
+.econ-dialog-title { min-width: 0; overflow-wrap: anywhere; }
+.econ-dialog .modal-head .btn { flex-shrink: 0; }
+.econ-dialog-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.econ-fields-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.econ-optional { margin-left: 6px; letter-spacing: normal; text-transform: none; color: var(--text-faint); }
+.econ-wallet { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+
+/* A pool source's mining card (economics_mining.html). */
+.econ-headline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 20px; margin-bottom: 12px; }
+.econ-earns { padding-bottom: 4px; }
+.econ-subhead {
+  margin: 14px 0 4px;
+  font-family: var(--font-head);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.econ-subhead-note {
+  margin-left: 8px;
+  font-family: var(--font-body);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-faint);
+}
+/* A device per row: what wraps goes under its name, never off the card. */
+.econ-devices { list-style: none; margin: 0 0 12px; padding: 0; }
+.econ-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--accent-faint);
+}
+.econ-device:last-child { border-bottom: none; }
+.econ-device-name { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 160px; min-width: 0; }
+.econ-device-name .mono { min-width: 0; overflow-wrap: anywhere; }
+.econ-device-name .status-dot { flex: none; margin-right: 0; }
+.econ-spark { flex: none; width: 110px; height: 26px; }
+.econ-spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.econ-device-rate { min-width: 6.5em; }
+.econ-device .econ-pick { margin-left: auto; padding: 3px 9px; font-size: var(--fs-xs); min-height: 26px; }
+.econ-figure {
+  margin: 2px 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-lg);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.econ-progress { margin: 8px 0 4px; }
+.econ-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 12px; }
+.econ-retry { margin-top: 10px; }
+
+@media (max-width: 640px) {
+  /* Touch targets as tall as the other phone controls'. */
+  .econ-row-actions .btn,
+  .econ-device .econ-pick { min-height: 44px; padding: 6px 12px; font-size: var(--fs-sm); }
+  /* A list fits a phone's card when it can: a mining row's XMR line wraps
+     under its dollars and a row's buttons sit closer. Kept on one line
+     they pushed Edit and Remove off the card's edge, a sideways scroll
+     of the list away. */
+  .econ-list .econ-num .fine-print { white-space: normal; }
+  .econ-list .econ-row-actions .btn { padding: 6px 8px; }
+  .econ-fields-2 { grid-template-columns: minmax(0, 1fr); }
+}

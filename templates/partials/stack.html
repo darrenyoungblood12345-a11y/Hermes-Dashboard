@@ -1,0 +1,40 @@
+{% from "components/macros.html" import status_dot, agent_switch %}
+{# Showing a mirror agent's stack (the switch below): the section's own 60 s
+   poll asks for the local agent's and is dropped, so this one keeps it current. #}
+{% if read_only %}
+<div hidden hx-get="/partials/stack{{ agent_q(agent, '?') }}" hx-trigger="every 60s" hx-target="#sec-stack"
+     hx-swap="innerHTML settle:0ms"></div>
+{% endif %}
+<div class="card">
+  {% if switch_agents %}
+  <div class="card-head"><h2 class="card-title">Stack</h2>{{ agent_switch("stack", "/partials/stack", "?", "#sec-stack", switch_agents, agent) }}</div>
+  {% else %}
+  <h2 class="card-title">Stack</h2>
+  {% endif %}
+  <div class="row row-4">
+    <div>
+      <div class="muted" style="margin-bottom: 6px;">Platforms</div>
+      {% for p in stack.platforms %}
+      <div style="padding: 3px 0;">{{ status_dot(p.status) }}{{ p.name }}</div>
+      {% endfor %}
+    </div>
+    <div>
+      <div class="muted" style="margin-bottom: 6px;">Tools</div>
+      {% for t in stack.tools %}
+      <div style="padding: 3px 0;">{{ status_dot(t.status) }}{{ t.name }}</div>
+      {% endfor %}
+    </div>
+    <div>
+      <div class="muted" style="margin-bottom: 6px;">Integrations</div>
+      {% for i in stack.integrations %}
+      <div style="padding: 3px 0;">{{ status_dot(i.status) }}{{ i.name }}</div>
+      {% endfor %}
+    </div>
+    <div>
+      <div class="muted" style="margin-bottom: 6px;">Accounts</div>
+      {% for a in stack.accounts %}
+      <div style="padding: 3px 0;">{{ status_dot(a.status) }}{{ a.name }}</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>

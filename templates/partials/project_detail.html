@@ -1,0 +1,96 @@
+{% if project %}
+{# Opened from a row of partials/projects.html; see static/js/modal.js. Focus
+   returns to the row by id, since the list re-renders its rows after a task
+   edit or toggle here. Delete project re-renders the list, focused on the
+   next row (partials/projects.html). The header sticks to the top of the
+   scrolling dialog (.modal-head), so ✕ stays in reach on a long project.
+   A task edit's response replaces this whole dialog: it opens at the
+   control the response marks [autofocus], or, if the dialog was closed
+   while the edit was on its way, stays closed (modal.js). #}
+<div x-data="modal(true, 'project-row-{{ scope }}-{{ project.slug }}')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="project-detail-title-{{ scope }}"
+       tabindex="-1" style="outline: none;">
+    <div class="modal-head">
+      <strong id="project-detail-title-{{ scope }}" class="title-lg" style="min-width: 0; overflow-wrap: anywhere;">{{ project.name }}</strong>
+      <button class="btn" type="button" style="flex-shrink: 0;" @click="close()" aria-label="Close">✕</button>
+    </div>
+    {# One request at a time, and a toggle swaps nothing: see
+       project_card_inline.html. The task editor (add, rename, remove) and
+       Delete re-render the whole modal or list (data-rerenders), so from the
+       moment one is triggered until the new modal is in, every other control
+       in this fieldset is disabled: nothing can queue behind them and be lost
+       with the old modal (static/js/project-card.js). #}
+    <fieldset class="card-fields">
+    {# Focused when a refused task edit's task is gone, emptied by a saved
+       toggle, and where a failed action says so: see
+       project_card_inline.html. #}
+    <div id="project-detail-error-{{ scope }}" data-action-error>
+    {% if action_error %}
+    <div class="badge badge-red" style="margin-bottom: 8px;" tabindex="-1"{{ " autofocus" if focus_error }}>{{ action_error }}</div>
+    {% endif %}
+    </div>
+    {% if project.description %}<p class="muted">{{ project.description }}</p>{% endif %}
+    <div class="row" hx-sync="closest .modal-backdrop:queue all" hx-vals='{"scope": "{{ scope }}"}'
+         hx-target="closest .modal-backdrop" hx-swap="outerHTML">
+      {% with section = "hermes", heading = "Hermes will:", tasks = project.hermes_tasks %}{% include "partials/project_task_list.html" %}{% endwith %}
+      {% with section = "user", heading = "You will:", tasks = project.user_tasks %}{% include "partials/project_task_list.html" %}{% endwith %}
+    </div>
+    <div style="display: flex; gap: 8px; margin-top: 14px;">
+      {% set project_chat_prompt = "Use the loaded project context and help me work on this project. Start by summarizing the current status and recommending the next step." %}
+      <a class="btn"
+         href="/hermes?project={{ project.slug | urlencode }}&prefill={{ project_chat_prompt | urlencode }}&autosend=1&source=project-chat&sig={{ autosend_sig(project_chat_prompt, project.slug, 'project-chat') }}"
+         hx-boost="false"
+         data-project-chat-link="true">
+        Chat about this project
+      </a>
+      {# `expect` is the project confirmed: one changed since (made again
+         under this slug, renamed) isn't deleted (projects.delete_project). #}
+      <button class="btn btn-danger" style="margin-left: auto;"
+              hx-post="/actions/projects/{{ project.slug }}/delete"
+              hx-vals='{{ {"scope": scope, "expect": project.name} | tojson }}'
+              hx-confirm="Delete project '{{ project.name }}'? Its file is kept in ~/.hermes/projects/.deleted/."
+              hx-target="{{ '#sec-projects-full' if scope == 'full' else '#sec-projects' }}" hx-swap="innerHTML"
+              hx-sync="closest .modal-backdrop:queue all"
+              data-rerenders>
+        Delete project
+      </button>
+    </div>
+    </fieldset>
+  </div>
+</div>
+{% elif unreadable %}
+{# The project's file can't be read (any more): Hermes or a hand edit broke
+   its frontmatter while its row or modal was open. Like the dialog below, in
+   place of the modal, but it says what is wrong instead of "deleted"; the
+   list behind shows the file read-only (projects-changed). #}
+<div x-data="modal(true, 'project-rows-{{ scope }}')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="project-detail-title-{{ scope }}"
+       aria-describedby="project-detail-unreadable-{{ scope }}" tabindex="-1" style="outline: none;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap: 10px; margin-bottom: 10px;">
+      <strong id="project-detail-title-{{ scope }}" class="title-lg" style="min-width: 0;">Project can't be read</strong>
+      <button class="btn" type="button" style="flex-shrink: 0;" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <p class="muted" id="project-detail-unreadable-{{ scope }}" style="overflow-wrap: anywhere;">{{ unreadable }}</p>
+  </div>
+</div>
+{% else %}
+{# The project was deleted elsewhere (another tab, Hermes) while its modal or
+   its row was open: a toggle or task edit in the modal (actions.py
+   _render_project_tasks_view) or a click on the stale row lands here. It says
+   so in a dialog of its own, in place of the modal, with focus in it; the list
+   behind drops the row (projects-changed), and focus goes back to the list
+   when it closes. #}
+<div x-data="modal(true, 'project-rows-{{ scope }}')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="project-detail-title-{{ scope }}"
+       aria-describedby="project-detail-gone-{{ scope }}" tabindex="-1" style="outline: none;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap: 10px; margin-bottom: 10px;">
+      <strong id="project-detail-title-{{ scope }}" class="title-lg" style="min-width: 0;">Project not found</strong>
+      <button class="btn" type="button" style="flex-shrink: 0;" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <p class="muted" id="project-detail-gone-{{ scope }}">This project no longer exists — it may have been deleted in another tab or by Hermes. The list has been updated.</p>
+  </div>
+</div>
+{% endif %}

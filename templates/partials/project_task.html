@@ -1,0 +1,65 @@
+{# One task in an expanded project card or a project modal. The task lists'
+   container (.row in project_card_inline.html / project_detail.html) sets
+   hx-sync (one request at a time, in click order) and the view/scope hx-vals.
+
+   The checkbox posts its own state: `done` is its value, sent only while it
+   is checked, so a second click queued behind the first sends what the box
+   shows by then. A saved toggle swaps nothing (hx-swap="none"; the card's
+   progress comes out of band, partials/project_task_toggled.html): replacing
+   the box dropped any click queued on it. `expect` is the text shown here, so
+   a list edited elsewhere can't toggle, rename or remove another task: the
+   server refuses it and re-renders the card or modal.
+
+   Rename (✎) and remove (✕) re-render the whole card or modal, since they
+   renumber the rows (data-rerenders): from the moment they are triggered until
+   the new card is in, every other control in its <fieldset> is disabled, so no
+   click can queue behind them and be lost with the old card
+   (static/js/project-card.js). The checkbox locks nothing, so quick ticks of
+   several boxes still queue.
+
+   The task text labels its checkbox (its name, and clicking it toggles). Esc
+   in the rename field stops there: in a project modal it would otherwise close
+   the modal too (static/js/modal.js). Cancelling puts focus back on ✎, and the
+   field back to the task's text (data-task-text); left on the hidden field,
+   focus fell to <body>, out of the modal, where Esc and Tab no longer reach
+   it. A saved rename keeps focus on the task's ✎, and a remove moves it to
+   the next task's checkbox: `focus_task` (actions.py
+   _render_project_tasks_view) marks it [autofocus], since the control that had
+   it has no id (or is gone), so htmx can't restore it by id. A refused
+   toggle, rename or remove keeps focus on that task, found by its text,
+   wherever it is now (or on the error, if it's gone): restored by id, it
+   landed on the task that took its index, so Space ticked that one. Focus
+   goes back to the control used: the checkbox; ✕, so Space tries the remove
+   again rather than ticking the task; and for a rename, its field, left open
+   with the new name the user typed (`refused_text`), to be fixed and sent
+   again. ✎ and ✕ are named after their task, so a screen reader can tell the
+   rows apart. #}
+{% set renaming = focus_task == (section, index, "rename") and refused_text is not none %}
+<div class="project-task" x-data="{ editing: {{ 'true' if renaming else 'false' }} }">
+  <input type="checkbox" id="task-{{ project.slug }}-{{ section }}-{{ index }}" name="done" value="true"{{ " checked" if task.done }}{{ " autofocus" if focus_task == (section, index, "done") }}
+         hx-post="/actions/projects/{{ project.slug }}/task"
+         hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+         hx-swap="none">
+  <label class="project-task-text" for="task-{{ project.slug }}-{{ section }}-{{ index }}"
+         style="cursor: pointer;" x-show="!editing">{{ task.text }}</label>
+  <span class="project-task-actions" x-show="!editing">
+    <button class="btn project-task-btn" type="button" title="Rename task" aria-label="Rename task '{{ task.text }}'"{{ " autofocus" if focus_task == (section, index, "rename") and not renaming }}
+            x-ref="edit" @click="editing = true; $nextTick(() => { $refs.text.focus(); $refs.text.select() })">✎</button>
+    <button class="btn project-task-btn" type="button" title="Remove task" aria-label="Remove task '{{ task.text }}'"{{ " autofocus" if focus_task == (section, index, "remove") }}
+            hx-post="/actions/projects/{{ project.slug }}/tasks/remove"
+            hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+            hx-confirm="Remove task '{{ task.text }}'?"
+            data-rerenders>✕</button>
+  </span>
+  <form class="project-task-rename" x-show="editing" x-cloak
+        hx-post="/actions/projects/{{ project.slug }}/tasks/rename"
+        hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+        data-rerenders
+        @keydown.escape.stop="editing = false; $refs.text.value = $refs.text.dataset.taskText; $nextTick(() => $refs.edit.focus())">
+    <input type="text" name="text" value="{{ refused_text if renaming else task.text }}" data-task-text="{{ task.text }}" x-ref="text"
+           required maxlength="200" aria-label="Task text"{{ " autofocus" if renaming }}>
+    <button class="btn project-task-btn" type="submit">Save</button>
+    <button class="btn project-task-btn" type="button"
+            @click="editing = false; $refs.text.value = $refs.text.dataset.taskText; $nextTick(() => $refs.edit.focus())">Cancel</button>
+  </form>
+</div>

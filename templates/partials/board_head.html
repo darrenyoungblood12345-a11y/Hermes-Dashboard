@@ -1,0 +1,38 @@
+{# The /board heading with "+ New card" and its dialog (static/js/modal.js),
+   as on /projects (projects_page_head.html). A refused card shows why in the
+   form's .form-error (actions.py _form_error), so the dialog stays open with
+   what was typed. A posted card answers with the columns, and this comes
+   back fresh out of band (oob): the dialog closes, emptied. Its create_key
+   (partials_board.form_context) makes Post card sent again one card: an
+   answer that looked like an error, then Post card, gets the card it posted.
+   The fresh form has a new key. #}
+<div id="board-head" x-data="modal()"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="projects-head">
+    <div>
+      <h1 class="page-title">Board</h1>
+      <div class="muted">What each agent finished, ready for the next one to pick up.</div>
+    </div>
+    <div class="projects-head-actions">
+      <button class="btn btn-primary" id="board-new" type="button" @click="show($el)">+ New card</button>
+    </div>
+  </div>
+  <div x-show="open" x-cloak class="modal-backdrop" @click.self="close()"
+       @keydown.escape="close()" @keydown.tab="trap($event)">
+    <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+         aria-labelledby="board-new-heading" tabindex="-1">
+      <div class="modal-head">
+        <strong id="board-new-heading" class="title-lg">New card</strong>
+        <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+      </div>
+      <form hx-post="/actions/board/cards" hx-target="#sec-board" hx-swap="innerHTML" hx-sync="#sec-board:drop">
+        <input type="hidden" name="create_key" value="{{ create_key }}">
+        {% with card = none, prefix = "board-new" %}{% include "partials/board_card_fields.html" %}{% endwith %}
+        <div class="form-error" role="alert"></div>
+        <div class="board-card-actions">
+          <button class="btn btn-primary" type="submit">Post card</button>
+          <button class="btn" type="button" @click="close()">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+{# The page's heading, for a screen reader's heading list; the nav shows where you are. #}
+<h1 class="sr-only">Home</h1>
+{# Six summary cards, then Tasks and Activity.
+   On a wide screen (.home-cols, app.css) the six sit in two columns, a main
+   one and a side one, each a stack of its own, so a short card leaves no hole
+   beside a tall one; Tasks and Activity run the full width under both. On a
+   narrower screen everything stacks in the order written. #}
+<div class="home-cols">
+  <div class="home-col">
+    {# settle:0ms (here and on Activity) readies the period and filter buttons as
+       the card first swaps in, as their own swaps do; htmx's default 20 ms settle
+       left them deaf to a click in that time. #}
+    <section id="sec-cost" hx-get="/partials/cost?period=day" hx-trigger="load" hx-swap="innerHTML settle:0ms" class="skeleton"></section>
+    <section id="sec-daily-overview" hx-get="/partials/daily-overview" hx-trigger="load" class="skeleton"></section>
+    <section id="sec-projects" hx-get="/partials/projects?scope=condensed" hx-trigger="load" class="skeleton"></section>
+  </div>
+  <div class="home-col home-col-side">
+    <section id="sec-memory" hx-get="/partials/memory?scope=condensed" hx-trigger="load" class="skeleton"></section>
+    <section id="sec-stack" hx-get="/partials/stack" hx-trigger="load, every 60s" class="skeleton"></section>
+    <section id="sec-skills" hx-get="/partials/skills?mode=condensed" hx-trigger="load" class="skeleton"></section>
+  </div>
+  {# Tasks sits above Activity, where it was before it led the page for a
+     while. Its poll lives on the section, outside the swapped content, so an
+     error card swapped in can't stop it: the card recovers by itself. It
+     shares the section's sync slot with the row buttons
+     (hx-sync="#sec-tasks:drop"): a poll is dropped while an action is in
+     flight and an action aborts a poll in flight, so a stale poll can't
+     overwrite an action's result. #}
+  <section id="sec-tasks" hx-get="/partials/tasks" hx-trigger="load, every 20s" hx-sync="this:abort" class="skeleton"></section>
+  {# Activity is last: on a phone its feed has no height cap and keeps loading
+     as it scrolls, so nothing could be reached below it. #}
+  <section id="sec-activity" hx-get="/partials/activity" hx-trigger="load" hx-swap="innerHTML settle:0ms" class="skeleton"></section>
+</div>
+{% endblock %}

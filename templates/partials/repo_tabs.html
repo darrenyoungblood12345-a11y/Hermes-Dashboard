@@ -1,0 +1,16 @@
+{# An expanded repo card's Overview / Bugs, swapped into #repo-tabs-<key>
+   (partials/repo_card_inline.html). Like the Memory store toggle
+   (partials/memory.html): the ids put focus back on the clicked button after
+   the swap, and settle:0ms readies the new buttons for a quick next click. #}
+{% set open_bugs = repo.open_major + repo.open_minor %}
+<div class="btn-group repo-tab-buttons" role="group" aria-label="Repo details for {{ repo.full_name }}">
+  {% for value, label in [("overview", "Overview"), ("bugs", "Bugs (" ~ open_bugs ~ ")")] %}
+  <button id="repo-tab-{{ value }}-{{ repo.key }}" class="btn {{ 'active' if tab == value }}"
+          aria-pressed="{{ 'true' if tab == value else 'false' }}" data-pick
+          hx-get="/partials/repos/{{ repo.owner }}/{{ repo.name }}/tab/{{ value }}"
+          hx-target="#repo-tabs-{{ repo.key }}" hx-swap="innerHTML settle:0ms">{{ label }}</button>
+  {% endfor %}
+</div>
+<div class="repo-tab-body">
+  {% if tab == "bugs" %}{% include "partials/repo_tab_bugs.html" %}{% else %}{% include "partials/repo_tab_overview.html" %}{% endif %}
+</div>

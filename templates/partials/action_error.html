@@ -1,0 +1,5 @@
+{# An action (an HX POST) that hit a server error: main.py unhandled_error.
+   chat.js puts it in the error slot of the form, card or modal the action was
+   sent from ([data-action-error]), or next to its control, and leaves them as
+   they were; a section load gets partials/error_card.html. #}
+<div class="badge badge-red" role="alert" style="margin: 6px 0;">Couldn't save: {{ message }}. Try again.</div>

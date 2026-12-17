@@ -1,0 +1,11 @@
+{# Resets the chat out-of-band: the next send starts a new Hermes session, and a
+   run started before the reset can no longer write its session id into this
+   chat, because chat.js only writes to the #chat-session-id it started with.
+   Like "+ New chat", the old conversation leaves the screen, with its project
+   context and any Daily Overview hand-off token: htmx swaps these in before it
+   appends the rest of the response to #chat-msgs. #}
+<div id="chat-msgs" hx-swap-oob="innerHTML"></div>
+<input type="hidden" id="chat-session-id" name="session_id" value="" hx-swap-oob="true">
+<input type="hidden" id="chat-project-context" name="project" value="" hx-swap-oob="true">
+<div id="chat-project-badge" hidden hx-swap-oob="true"></div>
+<input type="hidden" id="chat-daily-action" name="daily_action" value="" hx-swap-oob="true">

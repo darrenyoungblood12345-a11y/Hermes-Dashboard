@@ -1,0 +1,58 @@
+{# One /repos card. Like a /projects card (partials/project_card_inline.html):
+   a click swaps it for the expanded card and "▾ collapse" swaps it back
+   (outerHTML), and both share the id repo-toggle-<key> so focus lands on
+   "▾ collapse" and back on the card. Nothing on it changes anything: what it
+   shows is Hermes's (deploy/REPO_SCAN.md). #}
+{% macro flags(repo) -%}
+<div class="repo-flags muted">
+  {% if repo.private %}<span class="badge badge-muted">private</span>{% endif %}
+  {% if repo.fork %}<span class="badge badge-muted">fork</span>{% endif %}
+  {% if repo.archived %}<span class="badge badge-muted">archived</span>{% endif %}
+  {% if repo.language %}<span>{{ repo.language }}</span>{% endif %}
+  {% if repo.default_branch %}<span class="mono">{{ repo.default_branch }}{% if repo.head_short %} @ {{ repo.head_short }}{% endif %}</span>{% endif %}
+</div>
+{%- endmacro %}
+{% macro bug_counts(repo) -%}
+{% if repo.open_major %}<span class="badge badge-red">{{ repo.open_major }} major</span>{% endif %}
+{% if repo.open_minor %}<span class="badge badge-yellow">{{ repo.open_minor }} minor</span>{% endif %}
+{% if repo.scan and not repo.scan.unreadable and not repo.open_major and not repo.open_minor %}<span>no open bugs</span>{% endif %}
+{%- endmacro %}
+{% if not expanded %}
+<div class="card project-card repo-card" id="repo-toggle-{{ repo.key }}" data-repo="{{ repo.full_name }}"
+     role="button" tabindex="0" aria-expanded="false"
+     hx-get="/partials/repos/{{ repo.owner }}/{{ repo.name }}/card?expanded=1"
+     hx-target="this" hx-swap="outerHTML" hx-headers='{"X-Dashboard-Swap": "outerHTML", "X-Dashboard-Card": "repo-card"}'
+     title="Expand repo">
+  <div class="project-card-head">
+    <strong style="min-width: 0; overflow-wrap: anywhere;">{{ repo.name }}</strong>
+    <span class="badge {{ repo.status_badge }}" style="flex-shrink: 0; white-space: nowrap;">{{ repo.status_label }}</span>
+  </div>
+  {{ flags(repo) }}
+  {% if repo.summary %}<div class="muted project-desc repo-summary-line">{{ repo.summary }}</div>{% endif %}
+  <div class="project-card-foot muted">
+    <span class="repo-bug-counts">{{ bug_counts(repo) }}</span>
+    <span class="expand-hint">▸ expand</span>
+  </div>
+</div>
+{% else %}
+<div class="card project-card repo-card expanded" id="repo-card-{{ repo.key }}" data-repo="{{ repo.full_name }}"
+     role="group" aria-labelledby="repo-name-{{ repo.key }}">
+  <div class="project-card-head">
+    <strong id="repo-name-{{ repo.key }}" class="title-lg" style="min-width: 0; overflow-wrap: anywhere;">{{ repo.full_name }}</strong>
+    <span style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
+      <span class="badge {{ repo.status_badge }}" style="white-space: nowrap;">{{ repo.status_label }}</span>
+      <button class="btn" title="Collapse" id="repo-toggle-{{ repo.key }}" aria-expanded="true"
+              aria-label="Collapse repo '{{ repo.full_name }}'"
+              hx-get="/partials/repos/{{ repo.owner }}/{{ repo.name }}/card?expanded=0"
+              hx-target="closest .repo-card" hx-swap="outerHTML" hx-headers='{"X-Dashboard-Swap": "outerHTML", "X-Dashboard-Card": "repo-card"}'>▾ collapse</button>
+    </span>
+  </div>
+  {{ flags(repo) }}
+  <div class="repo-bug-counts muted" style="margin-top: 6px;">{{ bug_counts(repo) }}</div>
+  {# The Overview / Bugs buttons sit inside the target they swap, so the
+     clicked one is drawn active, and the last pick wins (data-pick, chat.js). #}
+  <div class="repo-tabs" id="repo-tabs-{{ repo.key }}">
+    {% include "partials/repo_tabs.html" %}
+  </div>
+</div>
+{% endif %}

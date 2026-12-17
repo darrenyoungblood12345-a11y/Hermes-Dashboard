@@ -1,0 +1,43 @@
+{% from "components/macros.html" import status_dot %}
+{# Counts shown in the collapsed card header (hermes.html). #}
+<span id="chat-jobs-summary" class="chat-jobs-summary" hx-swap-oob="true">
+  {{ running }} running · {{ waiting }} waiting{% if failed %} · <span class="badge badge-red">{{ failed }} failed</span>{% endif %}
+</span>
+<div class="chat-jobs-diag">
+  <span>
+    {{ status_dot(bridge_state) }}
+    ACP bridge {% if bridge_state == "connected" %}connected{% elif bridge_state == "starting" %}starting…{% else %}not running — starts with the next message{% endif %}
+  </span>
+  <span class="badge {{ 'badge-green' if running else 'badge-muted' }}">{{ running }} running</span>
+  <span class="badge badge-muted">{{ waiting }} waiting</span>
+  <span class="badge {{ 'badge-red' if failed else 'badge-muted' }}">{{ failed }} failed</span>
+</div>
+{% if failures %}
+<div class="muted" style="margin: 12px 0 6px;">Recent failures</div>
+{% for failure in failures %}
+<div class="chat-jobs-failure">
+  {{ status_dot("error") }}{{ failure.category }}
+  <span class="muted">· session {{ failure.session }} · {{ failure.age }} ago</span>
+</div>
+{% endfor %}
+{% endif %}
+<div class="muted" style="margin: 12px 0 6px;">Chat jobs</div>
+{% if jobs %}
+<div class="chat-jobs-list">
+  {% for job in jobs %}
+  <div class="feed-item chat-job">
+    <span class="badge {{ 'badge-green' if job.state == 'running' else ('badge-red' if job.state == 'failed' else 'badge-muted') }}">{{ job.state }}</span>
+    <div class="chat-job-body">
+      <div>{{ job.text or "—" }}</div>
+      <div class="muted chat-job-meta">
+        session <code>{{ job.session }}</code> · {{ job.age }} ago ·
+        error: {% if job.error %}<span class="badge badge-red">yes</span>{% else %}no{% endif %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% if hidden_jobs %}<div class="muted" style="margin-top: 6px;">+ {{ hidden_jobs }} older {{ hidden_jobs | plural("job") }}</div>{% endif %}
+{% else %}
+<div class="muted">No recent chat jobs.</div>
+{% endif %}

@@ -1,0 +1,28 @@
+#!/bin/sh
+# hermes-dashboard: the dashboard's command line (python -m app), run from its
+# own checkout with the checkout's .venv, wherever this script is linked from
+# (a symlink in ~/.local/bin, say). Try: hermes-dashboard --help
+set -e
+
+# This script's real path: follow each symlink (readlink -f isn't on every
+# macOS), a relative target being relative to the link's own folder.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+  esac
+done
+repo=$(cd "$(dirname "$self")/.." && pwd -P)
+python=$repo/.venv/bin/python
+
+if [ ! -x "$python" ]; then
+  echo "hermes-dashboard: there is no Python environment at $repo/.venv yet." >&2
+  echo "Create it with: cd \"$repo\" && uv sync" >&2
+  exit 1
+fi
+
+# From the checkout: the app finds templates/ and static/ there.
+cd "$repo"
+exec "$python" -m app "$@"

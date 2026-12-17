@@ -1,0 +1,284 @@
+{% from "components/macros.html" import progress_bar %}
+{# Hermes-tracked usage of one provider: what was spent, or "included" when
+   a subscription covered it (Hermes: no provider invoice), in the sessions
+   started in the period (cost.PERIOD_SESSIONS_LABEL). #}
+{% macro hermes_usage(plan) -%}
+{%- set all_included = plan.sessions and plan.included_sessions == plan.sessions and not plan.used_usd -%}
+{%- if all_included %}Included in subscription{% else %}${{ "%.2f" | format(plan.used_usd) }}{% endif %} · {{ "{:,}".format(plan.sessions) }} {{ plan.sessions | plural("session") }}{% if plan.started_label %} {{ plan.started_label }}{% endif %}
+{%- if plan.included_sessions and not all_included %} ({{ "{:,}".format(plan.included_sessions) }} included in subscription){% endif %}
+{%- endmacro %}
+{# What usage Hermes recorded no cost for is worth at the model's own list
+   price, with the rates it was priced at: a value, never a charge. #}
+{% macro list_value(usd) -%}
+{%- if usd < 0.005 and usd > 0 %}under $0.01{% else %}≈ ${{ "{:,.2f}".format(usd) }}{% endif -%}
+{%- endmacro %}
+{% macro list_rates(rates) -%}
+${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
+{%- if rates.cache_read is not none %} · ${{ "%g" | format(rates.cache_read) }} cached{% endif %} per 1M
+{%- endmacro %}
+{# Each agent's share of the figure above it, when a second Hermes agent is
+   set up (cost.get_cost_summary "agents"): a wrapping row with no separator
+   to dangle, since a token tile is narrower than both shares side by side. #}
+{% macro agent_split(agents, kind) -%}
+{%- if agents %}
+<div class="muted fine-print agent-split" title="Each agent's share of the figure above">
+  {%- for a in agents %}
+  <span class="agent-split-part"><span class="agent-split-tag">{{ a.tag }}</span>
+    {%- if not a.available %} —
+    {%- elif kind == "cost" %} ${{ "%.2f" | format(a.cost_usd) }}
+    {%- elif kind == "messages" %} {{ "{:,}".format(a.messages) }}
+    {%- else %} {{ a.tokens[kind] | human_num }}
+    {%- endif %}</span>
+  {%- endfor %}
+</div>
+{%- endif %}
+{%- endmacro %}
+{# The 45 s refresh lives here, not on #sec-cost, so it re-polls the period
+   that is currently shown (the section's own poller always asked for "day").
+   A data failure renders this card too (with the error in place of the
+   figures), so the poll and the period buttons outlast it.
+   The period picked last wins: chat.js drops any response for another period
+   (an earlier pick, or a poll still asking for the period shown) before it
+   swaps in. Picks don't abort each other, which htmx logs as console errors.
+   Polls drop one another on #sec-cost's sync slot.
+   settle:0ms readies the new period buttons as a pick, a poll or Retry swaps
+   them in; htmx's default 20 ms settle left them deaf to a click in that time.
+   Stable button ids let htmx hand focus back to the clicked button. #}
+<div hidden hx-get="/partials/cost?period={{ period }}" hx-trigger="every 45s"
+     hx-target="#sec-cost" hx-swap="innerHTML settle:0ms" hx-sync="#sec-cost:drop"></div>
+<div class="card">
+  <h2 class="card-title">Cost &amp; Usage</h2>
+  <div class="btn-group" style="margin-bottom: 14px;">
+    {% for p in periods %}
+    <button id="cost-period-{{ p }}" class="btn {{ 'active' if p == period else '' }}"
+            aria-pressed="{{ 'true' if p == period else 'false' }}" data-cost-period="{{ p }}"
+            hx-get="/partials/cost?period={{ p }}" hx-target="#sec-cost" hx-swap="innerHTML settle:0ms">
+      {{ p | title }}
+    </button>
+    {% endfor %}
+  </div>
+  {% if error %}
+  <div role="alert">
+    <div class="badge badge-red">Couldn't load usage: {{ error }}</div>
+    <div>
+      <button id="cost-retry" type="button" class="btn" style="margin-top: 10px;"
+              data-retry data-cost-period="{{ period }}"
+              hx-get="/partials/cost?period={{ period }}" hx-target="#sec-cost" hx-swap="innerHTML settle:0ms">Retry</button>
+    </div>
+  </div>
+  {% else %}
+  {% set models = summary.models %}
+  {# Absent with one agent, and from the summaries tests stub. #}
+  {% set split_agents = summary.agents if summary.agents is defined and summary.agents | length > 1 else [] %}
+  {% set local_tag = (split_agents | selectattr("is_local") | map(attribute="tag") | first | default("")) if split_agents else "" %}
+  <div class="row" style="margin-bottom: 14px;">
+    <div>
+      <div class="big-number">${{ "%.2f" | format(summary.total_cost_usd) }}</div>
+      <div class="muted">tracked by Hermes · {{ summary.sessions_label }}</div>
+      {{ agent_split(split_agents, "cost") }}
+      {# The figures are lifetime totals of the sessions started in the
+         period: say how many older sessions were used in it. Absent from
+         an older state.db and from the summaries tests stub. #}
+      {% set earlier = summary.earlier_sessions if summary.earlier_sessions is defined else none %}
+      {% if earlier %}
+      <div class="muted fine-print" title="Hermes keeps one running total per session, so a session's usage is counted in the period it started in">{{ "{:,}".format(earlier) }} earlier {{ earlier | plural("session") }} used {{ summary.period_window }} {% if earlier == 1 %}isn't{% else %}aren't{% endif %} counted</div>
+      {% endif %}
+      {# Hermes counts a subscription's usage as $0: say what it left out. #}
+      {% if models and models.subscription_value_usd >= 0.005 %}
+      <div class="muted fine-print" title="Not charged: what the tokens a subscription covered cost at each model's own list price">Not counted: subscription usage worth {{ list_value(models.subscription_value_usd) }} at list prices</div>
+      {% endif %}
+    </div>
+    {# The stats bar's count (sessions_stats.get_stats), for this period's sessions. #}
+    <div title="Messages in each session's current transcript, as Hermes's /usage and insights count them: compaction and /undo lower it">
+      <div class="big-number">{{ "{:,}".format(summary.total_messages) }}</div>
+      <div class="muted">{{ summary.total_messages | plural("message") }} · {{ "{:,}".format(summary.total_sessions) }} {{ summary.total_sessions | plural("session") }}</div>
+      {{ agent_split(split_agents, "messages") }}
+    </div>
+  </div>
+  <div class="row row-4" style="margin-bottom: 14px;">
+    <div class="mini-card">
+      <div class="big-number big-number-sm">{{ summary.tokens.input | human_num }}</div>
+      <div class="muted">input tokens</div>
+      {{ agent_split(split_agents, "input") }}
+    </div>
+    <div class="mini-card">
+      <div class="big-number big-number-sm">{{ summary.tokens.output | human_num }}</div>
+      <div class="muted">output tokens</div>
+      {{ agent_split(split_agents, "output") }}
+    </div>
+    <div class="mini-card">
+      <div class="big-number big-number-sm">{{ summary.tokens.cache_read | human_num }}</div>
+      <div class="muted">cached (read)</div>
+      {{ agent_split(split_agents, "cache_read") }}
+    </div>
+    <div class="mini-card">
+      <div class="big-number big-number-sm">{{ summary.tokens.cache_write | human_num }}</div>
+      <div class="muted">cached (write)</div>
+      {{ agent_split(split_agents, "cache_write") }}
+    </div>
+  </div>
+  {# Each model priced as itself. Before the provider cards: tests and
+     readers find a provider card by its title up to the next card. The id
+     lets htmx hand focus back to the scroll box after a poll. #}
+  {% if models and models.rows %}
+  <div id="cost-models" class="cost-models-scroll" tabindex="0" role="region" aria-label="Usage by model">
+    <table class="cost-models">
+      <thead><tr><th scope="col">Model</th><th scope="col">Tokens</th><th scope="col">Cost</th></tr></thead>
+      <tbody>
+        {% for row in models.rows %}
+        <tr>
+          <td>
+            <strong>{{ row.model }}</strong>
+            <div class="muted fine-print">{% if row.agent_tag %}<span class="agent-tag">{{ row.agent_tag }}</span> {% endif %}{{ row.provider }}</div>
+          </td>
+          <td>
+            <div class="cost-models-nowrap">{{ row.tokens.input | human_num }} in · {{ row.tokens.output | human_num }} out</div>
+            {% if row.tokens.cache_read or row.tokens.cache_write %}
+            <div class="muted fine-print cost-models-nowrap">{{ (row.tokens.cache_read + row.tokens.cache_write) | human_num }} cached</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if row.used_usd %}
+            <div>${{ "{:,.2f}".format(row.used_usd) }} <span class="muted fine-print" title="Hermes's estimate, at this model's list price when each call was made">est.</span></div>
+            {% elif row.included %}
+            <div>Included in subscription</div>
+            {% elif row.local %}
+            <div>Runs locally</div>
+            {% else %}
+            <div>No cost recorded</div>
+            {% endif %}
+            {% if row.list_value_usd is not none and not row.used_usd %}
+            <div class="muted fine-print" title="{{ row.list_model }} at today's list price">{{ list_value(row.list_value_usd) }} at list price: {{ list_rates(row.rates) }}</div>
+            {% elif row.list_value_usd is not none and row.list_value_usd >= 0.005 %}
+            {# Priced by Hermes in part: the rest, without reading as the estimate's rate. #}
+            <div class="muted fine-print" title="{{ row.list_model }} at today's list price: {{ list_rates(row.rates) }}">plus {{ list_value(row.list_value_usd) }} at list price for calls with no recorded cost</div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        {% if models.more %}
+        <tr>
+          <td class="muted">+ {{ models.more.count }} more {{ models.more.count | plural("model") }}</td>
+          <td class="cost-models-nowrap">{{ models.more.total_tokens | human_num }} tokens</td>
+          <td>
+            <div>${{ "{:,.2f}".format(models.more.used_usd) }} <span class="muted fine-print">est.</span></div>
+            {% if models.more.list_value_usd >= 0.005 %}
+            <div class="muted fine-print">{{ list_value(models.more.list_value_usd) }} at list prices</div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <div class="grid">
+    {% for plan in plans %}
+    <div class="mini-card {{ 'stub' if plan.is_stub or (plan.is_external and not plan.usage_available) else '' }}">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>{{ plan.label }}</strong>
+        {# The provider cards are the local agent's usage: say so once
+           another agent's is on the card too. #}
+        {% if local_tag and not (plan.is_credits or plan.is_external or plan.is_stub) %}<span class="agent-tag" title="Used by the {{ local_tag }} agent">{{ local_tag }}</span>{% endif %}
+        {% if plan.is_stub %}<span class="badge badge-muted">est.</span>{% endif %}
+      </div>
+      {% if plan.is_credits %}
+        <div class="muted">${{ "%.2f" | format(plan.used) }} used of ${{ "%.2f" | format(plan.limit) }} · ${{ "%.2f" | format(plan.remaining) }} left</div>
+        {{ progress_bar(plan.used / plan.limit * 100 if plan.limit else 0, plan.color) }}
+      {% elif plan.is_external %}
+        {% if plan.usage_available %}
+        <div class="muted">{{ "{:,}".format(plan.messages) }} unique {{ plan.messages | plural("msg") }} · {{ "{:,}".format(plan.sessions) }} active {{ plan.sessions | plural("session") }}</div>
+        <div class="big-number big-number-sm" style="margin-top: 4px;">{{ plan.tokens | human_num }} <span class="muted fine-print">tokens incl. cache</span></div>
+        {% if plan.subagent_tokens or plan.subagent_messages %}
+        <div class="muted">{{ plan.main_tokens | human_num }} main + {{ plan.subagent_tokens | human_num }} subagent tokens · {{ "{:,}".format(plan.main_messages) }} main + {{ "{:,}".format(plan.subagent_messages) }} subagent {{ plan.messages | plural("msg") }}</div>
+        {% endif %}
+        {% if not plan.sessions %}<div class="muted" style="margin-top:4px;">{% if plan.coverage_complete %}No activity in this period{% else %}No recorded activity in this period; coverage incomplete{% endif %}</div>{% endif %}
+        {% if plan.latest_title %}<div class="muted" style="margin-top:4px;">Latest: {{ plan.latest_title[:72] }}{% if plan.latest_title|length > 72 %}…{% endif %}</div>{% endif %}
+        {% else %}
+        <div class="muted" style="margin-top:6px;">Usage totals unavailable for this period</div>
+        {% endif %}
+        <div class="muted fine-print" style="margin-top:4px;">Subscription cost not measured · {{ "{:,}".format(plan.imported_sessions) }} imported {{ plan.imported_sessions | plural("session") }}</div>
+        {# With several Macs it is the newest of their imports, not one that
+           covers them all: each Mac's is on the next line. #}
+        {% if plan.last_import %}<div class="muted fine-print">{{ 'Latest import' if plan.machine_imports else 'Last full import' }}: {{ plan.last_import }}{% if plan.import_stale %} <span class="badge badge-yellow">stale</span>{% endif %}</div>{% endif %}
+        {% if plan.machine_imports %}<div class="muted fine-print">{{ plan.machine_imports }}</div>{% endif %}
+        {% if plan.note %}<div class="muted fine-print" style="margin-top:4px;">{{ plan.note }}</div>{% endif %}
+      {% elif plan.is_stub and plan.not_tracked %}
+        <div class="muted" style="margin-top:6px;">Not tracked — no Claude usage API</div>
+      {% elif plan.is_stub %}
+        <div class="muted">{{ plan.msgs_used }}/{{ plan.msg_limit }} msgs (5h window)</div>
+        {{ progress_bar(plan.msgs_used / plan.msg_limit * 100 if plan.msg_limit else 0, pct_color(plan.msgs_used, plan.msg_limit)) }}
+      {% else %}
+        {% if plan.api %}
+        <div class="big-number big-number-sm">${{ "%.2f" | format(plan.api.period_usage) }} <span class="muted fine-print" style="white-space: nowrap;">via API ({{ plan.api.period_label }})</span></div>
+        {% if plan.api.lifetime_usage is not none %}
+        <div class="muted">${{ "%.2f" | format(plan.api.lifetime_usage) }} lifetime on this key</div>
+        {% endif %}
+        <div class="muted">Hermes-tracked: {{ hermes_usage(plan) }}</div>
+        {# Why the two differ: Hermes prices a call at the model's one list
+           price; OpenRouter charges what the provider that served it costs. #}
+        <div class="muted fine-print">Hermes's figure is an estimate at list prices{% if plan.started_label %} and leaves out sessions started before this period{% endif %}; the API figure is what OpenRouter billed.</div>
+        {% elif plan.included_sessions is defined %}
+        <div class="muted">{{ hermes_usage(plan) }}</div>
+        <div class="big-number big-number-sm" style="margin-top: 4px;">{{ plan.tokens | human_num }} <span class="muted fine-print">tokens</span></div>
+        {% else %}
+        <div class="muted">
+          {% if plan.unit_label == 'threads' %}
+          ${{ "%.2f" | format(plan.used_usd) }} · {{ "{:,}".format(plan.messages) }} {{ plan.messages | plural("thread") }}
+          {% else %}
+          {% set unit = plan.unit_label or 'msgs' %}
+          ${{ "%.2f" | format(plan.used_usd) }} · {{ "{:,}".format(plan.messages) }} {{ plan.messages | plural({'msgs': 'msg', 'turns': 'turn'}.get(unit, unit), unit) }} · {{ plan.sessions }} {{ plan.sessions | plural("session") }}
+          {% endif %}
+        </div>
+        {% if plan.tokens is defined %}
+        <div class="big-number big-number-sm" style="margin-top: 4px;">{{ plan.tokens | human_num }} <span class="muted fine-print">tokens</span></div>
+        {% endif %}
+        {% if plan.latest_title %}
+        <div class="muted" style="margin-top: 4px;">Latest: {{ plan.latest_title[:72] }}{% if plan.latest_title|length > 72 %}…{% endif %}</div>
+        {% endif %}
+        {% if plan.note %}
+        <div class="muted fine-print" style="margin-top: 4px;">{{ plan.note }}</div>
+        {% endif %}
+        {% endif %}
+      {% endif %}
+    </div>
+    {% endfor %}
+    {# Everything a mirror agent used in the period, from the copy of its
+       home the dashboard keeps (agent_sync): by model, and how current. #}
+    {% for a in split_agents if not a.is_local %}
+    <div class="mini-card {{ 'stub' if not a.available else '' }}">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap: 8px;">
+        <strong>Hermes · {{ a.label }}</strong>
+        {% if a.sync.state == 'stale' %}<span class="badge badge-yellow">stale</span>
+        {% elif a.sync.state == 'offline' %}<span class="badge badge-muted">offline</span>
+        {% elif a.sync.state == 'never' %}<span class="badge badge-muted">not synced</span>
+        {% endif %}
+      </div>
+      {% if not a.available %}
+        <div class="muted" style="margin-top:6px;">{% if a.sync.state == 'never' %}Nothing synced from {{ a.place }} yet{% else %}The synced copy could not be read{% endif %}</div>
+        {% if a.sync.error %}<div class="muted fine-print" style="margin-top:4px;">Last try: {{ a.sync.error }}</div>{% endif %}
+      {% else %}
+        {# "Included in subscription" only when a subscription paid for all
+           of the usage. Otherwise the sessions it paid for all of, or
+           "partly" when it paid for part of some: a local model's usage
+           beside it is not the subscription's. A hand-made share without
+           the figure claims nothing. #}
+        {% set included_tokens = a.included_tokens | default(0) %}
+        {% set all_included = included_tokens and included_tokens == a.total_tokens and not a.cost_usd %}
+        <div class="muted">{% if a.cost_usd %}${{ "%.2f" | format(a.cost_usd) }} · {% elif all_included %}Included in subscription · {% elif included_tokens %}No cost recorded · {% endif %}{{ "{:,}".format(a.sessions) }} {{ a.sessions | plural("session") }}{% if included_tokens and not all_included %} ({{ "{:,}".format(a.included_sessions) if a.included_sessions else "partly" }} included in subscription){% endif %} · {{ "{:,}".format(a.messages) }} {{ a.messages | plural("message") }}</div>
+        <div class="big-number big-number-sm" style="margin-top: 4px;">{{ a.total_tokens | human_num }} <span class="muted fine-print">tokens</span></div>
+        {% for m in a.models %}
+        <div class="muted fine-print">{{ m.model }} · {{ m.provider }} · {{ m.tokens | human_num }}{% if m.included %} · included{% endif %}</div>
+        {% endfor %}
+        {% if a.more_models %}<div class="muted fine-print">+ {{ a.more_models }} more {{ a.more_models | plural("model") }}</div>{% endif %}
+        {# Its older sessions may have been used in the period: their usage
+           is counted in the period they started in. #}
+        {% if not a.sessions %}<div class="muted" style="margin-top:4px;">No sessions started in this period</div>{% endif %}
+        {% if a.earlier_sessions %}<div class="muted fine-print">{{ "{:,}".format(a.earlier_sessions) }} earlier {{ a.earlier_sessions | plural("session") }} used {{ summary.period_window }} {% if a.earlier_sessions == 1 %}isn't{% else %}aren't{% endif %} counted</div>{% endif %}
+        <div class="muted fine-print" style="margin-top:4px;">{{ 'Last synced' if a.sync.state in ('stale', 'offline') else 'Synced' }} {{ a.sync.synced_ago }}{% if a.sync.state == 'offline' %} · showing the last copy{% endif %}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>

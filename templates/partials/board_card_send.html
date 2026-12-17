@@ -1,0 +1,104 @@
+{# A card's Send step, in #board-modal in place of its dialog
+   (board_card_detail.html), as Edit is: pick an agent, maybe add a message,
+   Send. The card and its context then start work on that agent at once
+   (card_send.send_card), and the Sent view (board_card_sent.html) takes the
+   form's place. A refused send (the agent can't be reached, the card changed
+   meanwhile) is said in the form's .form-error, and the agent picked and the
+   message typed stay. Back loads the dialog again, at its send button; it
+   waits for a send on its way, whose answer is never lost.
+   The rows are the agents this device can send to (board_send._row): who is
+   sending is the request's own address, never a field here. Each remote
+   row's chip checks it by itself, in a request slot of its own, so a slow
+   check never holds up Send, Back or the dialog. A GET from inside the form
+   sends none of its fields. Opened by Check again that found an earlier
+   send never started (board_send.board_card_send_check), it says so above
+   the choices (`notice`): the card is free, and nothing was sent. #}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="board-send-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-send-heading" class="title-lg board-dialog-title">Send “{{ card.title }}”</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <form class="board-send-form" hx-post="/actions/board/cards/{{ card.id }}/send" hx-target="closest .modal-backdrop"
+          hx-swap="outerHTML" hx-sync="this:drop">
+      <input type="hidden" name="send_key" value="{{ send_key }}">
+      <input type="hidden" name="revision" value="{{ revision }}">
+      {# What each choice resolved to as the form was drawn: a send to one
+         that means another machine now is refused (card_send._prepared). #}
+      <input type="hidden" name="offered" value="{{ offered }}">
+      {% if notice %}<p class="board-sent-what" id="board-send-notice">{{ notice }}</p>{% endif %}
+      <fieldset class="board-send-targets">
+        <legend class="field-label">Send to</legend>
+        {% for target in targets %}
+        <label class="board-send-target{{ ' is-off' if not target.available }}">
+          <input type="radio" name="target" id="board-send-target-{{ target.id }}" value="{{ target.id }}"
+                 {{- " checked" if target.id == selected }}{{ " disabled" if not target.available }}>
+          <span class="board-send-text">
+            <span class="board-send-line">
+              <span class="board-send-name">{{ target.name }}</span>
+              {% if not target.available %}
+              {% elif target.kind == "hermes-local" %}
+              <span class="badge badge-green" id="board-send-status-{{ target.id }}">ready</span>
+              {% elif target.reach %}
+              {% with reach = target.reach %}{% include "partials/board_send_status.html" %}{% endwith %}
+              {% else %}
+              {# Its own target: without one it would inherit the form's, and the
+                 first chip to answer would take the whole dialog's place. #}
+              <span class="badge badge-muted" id="board-send-status-{{ target.id }}"
+                    hx-get="/partials/board/send-targets/{{ target.id }}/status" hx-trigger="load"
+                    hx-target="this" hx-swap="outerHTML" hx-sync="this:replace">checking…</span>
+              {% endif %}
+            </span>
+            <span class="muted fine-print board-send-about">
+              {%- if not target.available %}{{ target.why_not }}
+              {%- elif target.kind == "hermes-local" %}Starts a new chat here right away.
+              {%- elif target.kind == "hermes-ssh" %}
+                {%- set sync = target.last_known %}
+                {%- if sync.error %}The last copy failed
+                {%- elif sync.synced_ago %}Last copied {{ sync.synced_ago }}
+                {%- else %}Nothing copied yet{% endif %}
+              {%- else %}Runs on this computer, where you can attach to it.{% endif -%}
+            </span>
+          </span>
+        </label>
+        {% endfor %}
+      </fieldset>
+
+      <label class="field-label" for="board-send-note">Add a message · optional</label>
+      <textarea id="board-send-note" name="note" rows="3" maxlength="{{ note_chars }}"
+                placeholder="Skip the two CSRF findings. Open a PR when the tests pass."
+                {{- " autofocus" if not operator_needed }}>{{ note }}</textarea>
+
+      <details class="board-more">
+        <summary>What gets sent</summary>
+        {% set comments = card.comments | length %}
+        <p class="muted fine-print">
+          Your message, then the card
+          {%- if comments == 1 %} and its comment as {{ card.from.label }} and others wrote them
+          {%- elif comments %} and its {{ comments }} comments as {{ card.from.label }} and others wrote them
+          {%- else %} as {{ card.from.label }} wrote it{% endif %},
+          {{ "and how to post the result as a comment." if card.status == "done" else "and how to claim and finish it." }}
+        </p>
+        {% if preview %}
+        <p class="muted fine-print">Shown as {{ selected_name }} would get it. Sent to another agent, the calls in it name that agent.</p>
+        <pre class="board-send-preview">{{ preview }}</pre>
+        {% endif %}
+      </details>
+
+      <div class="form-error" role="alert"></div>
+      {% if operator_needed %}
+      <p class="muted fine-print">Sign in as the operator on the Board to send a card.</p>
+      {% endif %}
+      <div class="board-card-actions">
+        {% if not operator_needed %}
+        <button class="btn btn-primary" type="submit" id="board-send-submit">Send</button>
+        {% endif %}
+        <button class="btn" type="button" id="board-send-back"{{ " autofocus" if operator_needed }}
+                hx-get="/partials/board/cards/{{ card.id }}?focus=send" hx-target="#board-modal" hx-swap="innerHTML"
+                hx-sync="closest form:drop">Back</button>
+      </div>
+    </form>
+  </div>
+</div>

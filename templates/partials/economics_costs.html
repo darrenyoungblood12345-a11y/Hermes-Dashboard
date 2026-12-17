@@ -1,0 +1,86 @@
+{% import "partials/economics_macros.html" as m %}
+{# Subscriptions and costs (economics.get_balance "costs"): the ledger's rows,
+   then the one the tab adds itself (AI usage Hermes tracked, `auto`), which
+   has no buttons, and says whose usage it leaves out when it is `partial`.
+   Edit loads its dialog into #econ-modal (economics.html), outside this
+   section, so a refresh can't close it. Remove asks first; a refusal shows
+   in its own .form-error (actions.py _form_error).
+   Every control names its own hx-sync: the section's this:abort would be
+   inherited, and drop a click while the section reloads.
+   The answer to a dialog's form empties #econ-modal out of band
+   (`close_dialog`), and `focus` names the control focus goes to.
+   Remove sends the row as it shows it ("shown", its fields as JSON), so it
+   never removes another row that took its id; `notice` says why a Remove
+   or an Edit was refused for that (actions_economics.py). #}
+{% if close_dialog %}<div id="econ-modal" hx-swap-oob="innerHTML"></div>{% endif %}
+{% set rows = balance.costs.rows %}
+{% set own_rows = rows | rejectattr("auto") | list %}
+<div class="card">
+  <h2 class="card-title">Subscriptions and costs</h2>
+  {% if balance.broken %}
+  <div class="badge badge-red econ-notice" role="alert">economics.json can't be read, so nothing here can be added or changed. Fix the file first (deploy/ECONOMICS.md says what it holds), then reload the page.</div>
+  {% endif %}
+  {% if balance.problems %}
+  <div class="badge badge-yellow econ-notice">
+    {% for problem in balance.problems %}<div>{{ problem }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  {% if notice %}
+  <div class="badge badge-yellow econ-notice" role="alert">{{ notice }}</div>
+  {% endif %}
+  {% if not own_rows and not balance.broken %}
+  <div class="muted econ-empty" id="econ-costs-empty">No costs yet. Add a subscription or a bill to see what it adds up to.</div>
+  {% endif %}
+  <div class="econ-scroll" id="econ-costs-table" tabindex="0" role="region" aria-label="Subscriptions and costs">
+    <table class="econ-table econ-list">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Billed</th>
+          <th scope="col" class="econ-num">Per month</th>
+          <th scope="col"><span class="sr-only">Change</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr id="econ-cost-{{ row.id }}">
+          <td>
+            <div class="econ-row-name">{{ row.name }}{% if row.auto %} <span class="badge badge-muted">auto</span>{% endif %}{% if row.partial %} <span class="badge badge-yellow">partial</span>{% endif %}</div>
+            {% if row.note %}<div class="muted fine-print">{{ row.note }}</div>{% endif %}
+            {% if row.partial %}<div class="muted fine-print">{{ row.missing | join("'s and ") }}'s usage couldn't be read, so it isn't in this figure.</div>{% endif %}
+          </td>
+          <td class="econ-billed">{% if row.auto %}{{ row.basis }}{% else %}{{ m.usd(row.amount_usd) }} {{ row.cadence }}{% endif %}</td>
+          <td class="econ-num">{{ m.usd(row.monthly_usd if row.available else none) }}</td>
+          <td>
+            {% if not row.auto %}
+            <div class="econ-row-actions">
+              <button id="econ-cost-{{ row.id }}-edit" type="button" class="btn btn-quiet" aria-label="Edit {{ row.name }}"
+                      hx-get="/partials/economics/costs/{{ row.id }}/edit" hx-target="#econ-modal" hx-swap="innerHTML"
+                      hx-sync="this:drop"{{ " autofocus" if focus == "econ-cost-" ~ row.id ~ "-edit" }}>Edit</button>
+              <form class="econ-remove" hx-post="/actions/economics/costs/{{ row.id }}/remove"
+                    hx-confirm="Remove “{{ row.name }}” from the costs?"
+                    hx-target="#sec-econ-costs" hx-swap="innerHTML" hx-sync="#sec-econ-costs:drop">
+                <input type="hidden" name="shown" value='{{ {"name": row.name, "amount_usd": row.amount_usd, "cadence": row.cadence, "note": row.note} | tojson }}'>
+                <button id="econ-cost-{{ row.id }}-remove" type="submit" class="btn btn-danger" aria-label="Remove {{ row.name }}">Remove</button>
+                <div class="form-error" role="alert"></div>
+              </form>
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="econ-total">
+          <th scope="row">Total{% if balance.costs.partial %} <span class="badge badge-yellow">partial</span>{% endif %}</th>
+          <td></td>
+          <td class="econ-num">{{ m.usd(balance.costs.monthly_usd) }}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="econ-card-actions">
+    <button id="econ-cost-add" type="button" class="btn"
+            hx-get="/partials/economics/costs/new" hx-target="#econ-modal" hx-swap="innerHTML"
+            hx-sync="this:drop"{{ " autofocus" if focus == "econ-cost-add" }}>Add cost</button>
+  </div>
+</div>

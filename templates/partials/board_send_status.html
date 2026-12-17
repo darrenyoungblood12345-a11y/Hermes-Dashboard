@@ -1,0 +1,11 @@
+{# An agent's chip in a card's Send step (board_card_send.html): whether it
+   answered its last check (send_transport.Reach). Answers the chip's own
+   request in its place (board_send.board_send_status), or shows at once
+   when the step opened with a fresh answer. Why not is said as text: a
+   row's chip that changes from "checking…" to it is announced. #}
+{% if reach.ok %}
+<span class="board-send-status" id="board-send-status-{{ target.id }}"><span class="badge badge-green">reachable</span>
+  {%- if reach.text and reach.text != "Reachable" %} <span class="muted fine-print">{{ reach.text }}</span>{% endif %}</span>
+{% else %}
+<span class="board-send-status" id="board-send-status-{{ target.id }}" role="status"><span class="badge badge-yellow">not reachable</span> <span class="muted fine-print">{{ reach.text }}</span></span>
+{% endif %}

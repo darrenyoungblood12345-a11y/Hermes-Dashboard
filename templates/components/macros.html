@@ -1,0 +1,70 @@
+{% macro progress_bar(pct, color) -%}
+<div class="progress-track">
+  <div class="progress-fill progress-{{ color }}" style="width: {{ [pct, 100] | min }}%"></div>
+</div>
+{%- endmacro %}
+
+{# A project's status badge colour (cards, and the Home and Hermes rows):
+   blocked red, at risk yellow, completed green, on track muted. #}
+{% macro status_badge_class(status) -%}
+{{ {'blocked': 'badge-red', 'at_risk': 'badge-yellow', 'completed': 'badge-green'}.get(status, 'badge-muted') }}
+{%- endmacro %}
+
+{# The expanded project card's progress. A task toggle re-sends it out of band
+   (oob=true) next to the one row it re-renders (partials/project_task.html). #}
+{% macro project_card_progress(project, oob=false) -%}
+<div id="proj-progress-{{ project.slug }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div style="margin: 8px 0 4px;">{{ progress_bar(project.progress_pct, {'blocked': 'red', 'at_risk': 'yellow'}.get(project.status, 'green')) }}</div>
+  <div class="muted" style="margin-bottom: 10px;">{{ project.progress_pct }}%{% if project.next_milestone %} · next: {{ project.next_milestone }}{% endif %}</div>
+</div>
+{%- endmacro %}
+
+{% macro gauge(used, limit, label, color) -%}
+<div class="gauge">
+  <div class="gauge-header">
+    <span class="gauge-label">{{ label }}</span>
+    <span class="gauge-value">{{ "{:,}".format(used) }} / {{ "{:,}".format(limit) }}</span>
+  </div>
+  {{ progress_bar((used / limit * 100) if limit else 0, color) }}
+</div>
+{%- endmacro %}
+
+{# The state picks the colour. The text (`label`, or else the state, e.g. "not
+   configured") is the dot's accessible name as well as its hover title, so a
+   screen reader announces the state instead of just the name next to it. #}
+{% macro status_dot(state, label=none) -%}
+{%- set text = label or state | replace('_', ' ') -%}
+<span class="status-dot status-dot-{{ 'green' if state == 'connected' else ('red' if state == 'error' else 'gray') }}"
+      role="img" aria-label="{{ text }}" title="{{ text }}"></span>
+{%- endmacro %}
+
+{% macro card_open(title) -%}
+<div class="card">
+  <h2 class="card-title">{{ title }}</h2>
+  <div class="card-body">
+{%- endmacro %}
+
+{% macro card_close() -%}
+  </div>
+</div>
+{%- endmacro %}
+
+{# A card's choice of agent, on Home's Memory, Skills and Stack cards when a
+   second Hermes agent is set up (app/agents.py): the card loads again for
+   the agent pressed. Each is a data-pick button, so the agent picked last is
+   the one shown, whichever order the answers come back in, and a poll of the
+   card's section for the other agent is dropped (chat.js rememberPick);
+   data-agent-pick lets a pick that failed fall back to the agent shown
+   (revertFailedAgentPick). The local agent's address is the card's own, so
+   the section's own poll still counts as that pick. The ids let htmx hand
+   focus back to the button pressed. #}
+{% macro agent_switch(key, path, lead, target, agents, agent) -%}
+<div class="btn-group agent-switch" role="group" aria-label="Agent shown">
+  {%- for a in agents %}
+  <button id="{{ key }}-agent-{{ a.id }}" type="button" class="btn{{ ' active' if a.id == agent.id }}"
+          aria-pressed="{{ 'true' if a.id == agent.id else 'false' }}" data-pick data-agent-pick
+          title="Show the {{ a.label }} agent's" hx-get="{{ path | safe }}{{ agent_q(a, lead) }}"
+          hx-target="{{ target }}" hx-swap="innerHTML settle:0ms">{{ a.tag }}</button>
+  {%- endfor %}
+</div>
+{%- endmacro %}

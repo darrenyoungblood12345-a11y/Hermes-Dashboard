@@ -1,0 +1,17 @@
+{# /projects: what the last card added or taken out came to, and the empty
+   state. A response that adds or takes out one card sends both out of band
+   (oob, partials/projects_page_change.html). Quick create says what it made
+   (role=status), like the Hermes list (partials/projects.html); an action on
+   a card whose project was deleted elsewhere says so, with focus
+   (focus_error, partials_projects.render_project_gone); Delete project
+   empties it. #}
+<div id="projects-page-status"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if action_error %}
+  <div class="badge badge-red" style="margin-bottom: 10px;" tabindex="-1"{{ " autofocus" if focus_error }}>{{ action_error }}</div>
+  {% elif created %}
+  <div class="badge badge-green" role="status" style="margin-bottom: 10px;">Created “{{ created }}”</div>
+  {% endif %}
+</div>
+<div class="card" id="projects-empty"{{ " hidden" if projects }}{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="muted">No projects yet. Use “+ New Project” to create one, or plan one with Hermes.</div>
+</div>

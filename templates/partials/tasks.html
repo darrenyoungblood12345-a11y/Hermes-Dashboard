@@ -1,0 +1,120 @@
+{% from "components/macros.html" import status_dot %}
+{# The 20 s refresh is on #sec-tasks (home.html), outside this partial, so an
+   error card swapped in here can't stop it. The row buttons share its
+   hx-sync slot: a poll is dropped while an action is in flight and an action
+   aborts a poll in flight, so a stale poll can't overwrite an action's result.
+   A second click on a button in flight is dropped. The buttons' ids let htmx
+   keep keyboard focus across swaps.
+   The last action's note stays through the polls, but only the action's own
+   response (announce) carries the live role: the polls change its age ("· 8s
+   ago"), and a screen reader re-read the old action on each of them. #}
+{# A mirror agent's jobs (read_only) are listed to look at: no buttons, and
+   none of the ids the note of a removed job takes over. #}
+{% set job_ids = jobs | rejectattr("read_only") | map(attribute="id") | list %}
+<div class="card">
+  <h2 id="tasks-title" class="card-title" tabindex="-1" data-focus-fallback>Tasks{% if mirror_card %} · {{ mirror_card }}{% endif %}</h2>
+  {% if last_action %}
+  {# Once a job is removed, its note takes the id of the job's vanished ✕, so
+     htmx moves keyboard focus onto the note (not <body>) and keeps it there
+     through the polls. When the note expires, focus goes to the title
+     (data-focus-fallback, chat.js). #}
+  {% set removed = last_action.action == "remove" and last_action.job_id not in job_ids %}
+  <div{% if removed %} id="cron-{{ last_action.job_id }}-remove" tabindex="-1"{% endif %} class="badge {{ 'badge-green' if last_action.ok else 'badge-red' }}"{% if announce %} role="status"{% endif %} style="margin-bottom: 8px;">
+    {{ last_action.message }}{% if last_action.age_s >= 60 %} · {{ last_action.age_s // 60 }}m ago{% elif last_action.age_s >= 5 %} · {{ last_action.age_s }}s ago{% endif %}
+  </div>
+  {% endif %}
+  <div class="muted" style="margin-bottom: 6px;">Scheduled{% if refreshing %} · checking the latest runs…{% endif %}{% if mirror_card %} · as of the last copy{% endif %}</div>
+  {% if refreshing %}
+  {# The list sat unused past CRON_LIST_MAX_STALE_S and is being refreshed in
+     the background (its run times are left out meanwhile): ask again in a
+     moment, not at the next 20 s poll. It is a poll in the section's sync
+     slot: dropped while anything is in flight there, aborted by a button. #}
+  <div hx-get="/partials/tasks" hx-trigger="load delay:2s" hx-target="#sec-tasks" hx-swap="innerHTML" hx-sync="#sec-tasks:abort" hidden></div>
+  {% endif %}
+  {% if jobs_error %}
+  <div class="badge badge-red" style="margin-bottom: 8px;">Couldn't list cron jobs: {{ jobs_error }}</div>
+  {% endif %}
+  <div class="tasks-scroll" data-keep-scroll-x>
+  <table class="tasks-table">
+    <thead><tr><th>Job</th><th>Schedule</th><th>Next run</th><th>Last run</th><th></th></tr></thead>
+    <tbody>
+    {% for job in jobs %}
+    {% set label = job.name or job.id %}
+    {% set status = "needs attention" if job.needs_attention else ("overdue" if job.overdue else job.state) %}
+    <tr>
+      <td class="tasks-job">
+        {{ status_dot("error" if job.needs_attention or job.overdue else ("connected" if job.state == "active" else job.state), status) }}
+        {% if job.agent_tag and not mirror_card %}<span class="agent-tag">{{ job.agent_tag }}</span>{% endif %}
+        {{ label }}
+        {% if job.needs_attention %}<span class="badge badge-red">needs attention</span>{% endif %}
+        {# What "overdue" means is said to screen readers too, not only on hover. #}
+        {% if job.overdue %}<span class="badge badge-red" title="The job hasn&#39;t run when its schedule says it should have">overdue</span><span class="sr-only">: it hasn&#39;t run when its schedule says it should have</span>{% endif %}
+        {% if job.state != "active" %}<span class="badge badge-muted">{{ job.state }}</span>{% endif %}
+      </td>
+      <td class="muted tasks-nowrap" data-label="Schedule">{{ job.schedule }}</td>
+      {# A paused job keeps its last scheduled time, long past (as /cron shows).
+         An outdated list's run times are of then, not now. #}
+      <td class="muted tasks-nowrap" data-label="Next">{{ "paused" if job.state == "paused" else ("…" if job.outdated else ((job.next_run[:16] | replace("T", " ")) or "—")) }}</td>
+      <td class="muted" data-label="Last">
+        {% if job.outdated %}…{% else %}
+        <span class="tasks-nowrap">{{ (job.last_run[:16] | replace("T", " ")) or "—" }}</span>
+        {# Hermes's status can run to two sentences: its start, then the rest
+           (the fix it suggests) under it. Not in a hover title, out of reach
+           on touch and from the keyboard; not in a <details>, which the 20 s
+           poll would close again. #}
+        {% if job.last_status and job.last_status != "ok" %}
+        <div class="tasks-status">{{ job.status_label }}</div>
+        {% if job.status_rest %}<div class="tasks-status tasks-status-rest">{{ job.status_rest }}</div>{% endif %}
+        {# The rest of an error that spans lines, e.g. a script's stdout,
+           which says what went wrong: line by line. #}
+        {% if job.output_shown %}<div class="tasks-status tasks-status-rest tasks-status-output">
+          {%- for line in job.output_shown %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor -%}
+        </div>{% endif %}
+        {% endif %}
+        {% endif %}
+      </td>
+      <td>
+        {% if job.read_only %}
+        <span class="muted fine-print tasks-nowrap">view only</span>
+        {% else %}
+        <span class="btn-group">
+          {% if job.state == "active" %}
+          <button id="cron-{{ job.id }}-toggle" class="btn" hx-post="/actions/cron/{{ job.id }}/pause"
+                  hx-target="#sec-tasks" hx-swap="innerHTML" hx-sync="#sec-tasks:drop"
+                  aria-label="Pause {{ label }}" title="Pause this job">⏸ pause</button>
+          {% elif job.state == "paused" %}
+          <button id="cron-{{ job.id }}-toggle" class="btn" hx-post="/actions/cron/{{ job.id }}/resume"
+                  hx-target="#sec-tasks" hx-swap="innerHTML" hx-sync="#sec-tasks:drop"
+                  aria-label="Resume {{ label }}" title="Resume this job">▶ resume</button>
+          {% endif %}
+          <button id="cron-{{ job.id }}-run" class="btn" hx-post="/actions/cron/{{ job.id }}/run"
+                  hx-confirm="Run '{{ label }}' right now?"
+                  hx-target="#sec-tasks" hx-swap="innerHTML" hx-sync="#sec-tasks:drop"
+                  aria-label="Run {{ label }} now" title="Trigger a run now">run</button>
+          <button id="cron-{{ job.id }}-remove" class="btn btn-danger" hx-post="/actions/cron/{{ job.id }}/remove"
+                  hx-confirm="Permanently remove '{{ label }}'? This cannot be undone."
+                  hx-target="#sec-tasks" hx-swap="innerHTML" hx-sync="#sec-tasks:drop"
+                  aria-label="Remove {{ label }}" title="Delete this job">remove</button>
+        </span>
+        {% endif %}
+      </td>
+    </tr>
+    {% else %}
+    {% if not jobs_error %}<tr><td colspan="5" class="muted">No scheduled jobs.</td></tr>{% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if not mirror_card %}
+  <div class="muted" style="margin: 12px 0 6px;">Running</div>
+  {% if running_error %}
+    <div class="badge badge-red">Couldn't check running jobs: {{ running_error }}</div>
+  {% elif running %}
+    {% for task in running %}
+    <div title="{{ task.id }}">{{ status_dot("connected", "running") }}{% if task.agent_tag %}<span class="agent-tag">{{ task.agent_tag }}</span> {% endif %}{{ task.name }} — {% if task.elapsed_s >= 60 %}{{ task.elapsed_s // 60 }}m {% endif %}{{ task.elapsed_s % 60 }}s elapsed</div>
+    {% endfor %}
+  {% else %}
+    <div class="muted">Nothing running right now.</div>
+  {% endif %}
+  {% endif %}
+</div>

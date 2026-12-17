@@ -1,0 +1,230 @@
+{% from "components/macros.html" import progress_bar, project_card_progress, status_badge_class %}
+{# Always a project: one deleted elsewhere while its card was open takes the
+   card out instead (partials_projects.render_project_gone). Both cards name
+   their project (data-project): Quick create puts a new card in before the
+   first one that sorts after it (partials_projects.render_project_created). #}
+{% if not expanded %}
+{# The collapsed card and the expanded card's "▾ collapse" share the id
+   proj-toggle-<slug>: htmx moves focus to the element with the focused one's
+   id after a swap, so Enter on a card lands on "▾ collapse", and collapsing
+   lands back on the card. Deleting the project before it on /projects
+   focuses it (static/js/project-card.js), and a created one is focused
+   (focus_project, partials_projects.render_project_created). The status
+   badge keeps its size next to a long name, which wraps instead. #}
+<div class="card project-card" id="proj-toggle-{{ project.slug }}" data-project="{{ project.slug }}"
+     role="button" tabindex="0" aria-expanded="false"{{ " autofocus" if project.slug == focus_project }}
+     hx-get="/partials/projects/{{ project.slug }}/inline?expanded=1"
+     hx-target="this" hx-swap="outerHTML" hx-headers='{"X-Dashboard-Swap": "outerHTML", "X-Dashboard-Card": "project-card"}'
+     title="Expand project">
+  <div class="project-card-head">
+    <strong style="min-width: 0; overflow-wrap: anywhere;">{{ project.name }}</strong>
+    <span class="badge {{ status_badge_class(project.status) }}"
+          style="flex-shrink: 0; white-space: nowrap;">{{ project.status | replace("_", " ") }}</span>
+  </div>
+  {% if project.description %}<div class="muted project-desc">{{ project.description }}</div>{% endif %}
+  <div style="margin: 8px 0 4px;">{{ progress_bar(project.progress_pct, {'blocked': 'red', 'at_risk': 'yellow'}.get(project.status, 'green')) }}</div>
+  <div class="muted">{{ project.progress_pct }}%{% if project.next_milestone %} · next: {{ project.next_milestone }}{% endif %}</div>
+  <div class="project-card-foot muted">
+    <span>{{ project.widget_count }} widget{{ '' if project.widget_count == 1 else 's' }}</span>
+    <span class="expand-hint">▸ expand</span>
+  </div>
+</div>
+{% else %}
+{# Every card action has hx-sync="closest .project-card:queue all", so they run
+   one at a time: two quick clicks used to swap the whole card twice, the second
+   into the detached old card (htmx:swapError), leaving it out of step with the
+   server. A task toggle swaps nothing in the card but its progress, so boxes
+   clicked meanwhile keep their queued requests (partials/project_task.html).
+   An action that swaps the whole card (data-rerenders) would drop what is
+   queued behind it with the old card, so from the moment it is triggered, also
+   while it waits behind a toggle in flight, until the new card is in, every
+   other control in the card's <fieldset> is disabled; its own form or button
+   keeps focus (static/js/project-card.js). That includes "▾ collapse": a box
+   ticked while it waited behind a toggle was dropped with the expanded card,
+   its tick never saved. The widget chart/calc loads stay out of the queue and
+   never lock the card, so a slow price fetch never holds up a click.
+   The Add widget modal: see static/js/modal.js. A rejected widget shows its
+   error in the form's .form-error (actions.py _form_error), so the modal stays
+   open with its type and fields; an added one re-renders the card, with focus
+   back on "＋ Add widget". A removed widget's ✕ hands focus to the next
+   widget's ✕ (focus_widget) or, after the last one, to "＋ Add widget"; it
+   names that next widget (`after`) for when it was already removed elsewhere
+   and so is no longer listed. Each ✕ is named after its widget, and the
+   card's own buttons after the project, so a screen reader can tell them
+   apart from another expanded card's; the card is a group named by it too.
+   Delete project takes out only this card (data-deletes-card): focus goes
+   to the card now in its place, or after the last one to "+ New Project"
+   (static/js/project-card.js). It names the project confirmed (`expect`),
+   so one changed since isn't deleted (projects.delete_project). #}
+<div class="card project-card expanded" id="proj-card-{{ project.slug }}" data-project="{{ project.slug }}"
+     role="group" aria-labelledby="proj-name-{{ project.slug }}"
+     x-data="{ ...modal(), wtype: 'note' }">
+  <fieldset class="card-fields">
+  <div class="project-card-head">
+    <strong id="proj-name-{{ project.slug }}" class="title-lg" style="min-width: 0; overflow-wrap: anywhere;">{{ project.name }}</strong>
+    <span style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
+      <span class="badge {{ status_badge_class(project.status) }}"
+            style="white-space: nowrap;">{{ project.status | replace("_", " ") }}</span>
+      <button class="btn" title="Collapse" id="proj-toggle-{{ project.slug }}" aria-expanded="true"
+              aria-label="Collapse project '{{ project.name }}'"
+              hx-get="/partials/projects/{{ project.slug }}/inline?expanded=0"
+              hx-target="closest .project-card" hx-swap="outerHTML" hx-headers='{"X-Dashboard-Swap": "outerHTML", "X-Dashboard-Card": "project-card"}'
+              hx-sync="closest .project-card:queue all"
+              data-rerenders>▾ collapse</button>
+    </span>
+  </div>
+  {# A refused task edit whose task is gone puts focus here (focus_error,
+     actions.py _render_project_tasks_view), not on whichever task took its
+     place. A saved toggle swaps nothing else in the card, so it empties this
+     slot out of band (partials/project_task_toggled.html): the error stayed
+     after the retry went through. An action that fails (a server error, or
+     no answer at all) says so here too (data-action-error, static/js/chat.js),
+     and the card stays as it is. #}
+  <div id="proj-error-{{ project.slug }}" data-action-error>
+  {% if action_error %}
+  <div class="badge badge-red" style="margin: 6px 0;" tabindex="-1"{{ " autofocus" if focus_error }}>{{ action_error }}</div>
+  {% endif %}
+  </div>
+  {% if project.description %}<p class="muted" style="margin: 6px 0;">{{ project.description }}</p>{% endif %}
+  {{ project_card_progress(project) }}
+
+  {# The task editor (add, rename, remove) re-renders the whole card; a
+     checkbox swaps nothing (hx-swap="none"). #}
+  <div class="row" hx-sync="closest .project-card:queue all" hx-vals='{"view": "inline"}'
+       hx-target="closest .project-card" hx-swap="outerHTML">
+    {% with section = "hermes", heading = "Hermes will:", tasks = project.hermes_tasks %}{% include "partials/project_task_list.html" %}{% endwith %}
+    {% with section = "user", heading = "You will:", tasks = project.user_tasks %}{% include "partials/project_task_list.html" %}{% endwith %}
+  </div>
+
+  <h3 class="card-title" style="margin-top: 14px;">Tools / Widgets</h3>
+  {% if not project.widgets %}
+  <div class="muted">No widgets yet — attach notes, links, charts, or the PEARL mining calculator.</div>
+  {% else %}
+  <div class="widget-grid">
+    {% for w in project.widgets %}
+    {# Two widgets can share an id (Hermes copying one): the ✕ names which of
+       them it is, and its title (widgets.delete_widget). #}
+    {% set nth = project.widgets[:loop.index0] | selectattr("id", "equalto", w.id) | list | length %}
+    <div class="mini-card widget-card">
+      <div class="widget-card-head">
+        <span class="widget-title">{{ w.title }}</span>
+        <button class="btn widget-remove" title="Remove widget" aria-label="Remove widget '{{ w.title }}'"{{ " autofocus" if w.id == focus_widget }}
+                hx-post="/actions/projects/{{ project.slug }}/widgets/{{ w.id }}/delete"
+                hx-vals='{{ {"after": loop.nextitem.id if loop.nextitem else "", "nth": nth, "expect": w.title} | tojson }}'
+                hx-confirm="Remove widget '{{ w.title }}'?"
+                hx-target="closest .project-card" hx-swap="outerHTML"
+                hx-sync="closest .project-card:queue all"
+                data-rerenders>✕</button>
+      </div>
+      {% if w.type == "note" %}
+      <div class="widget-note">{{ w.config.text }}</div>
+      {% elif w.type == "link" %}
+      {% set href = w.config.url | http_url %}
+      {% if href %}
+      <a href="{{ href }}" target="_blank" rel="noopener" hx-boost="false" class="widget-link">{{ w.config.url }}</a>
+      {% else %}
+      <div class="muted widget-link">Link blocked — only http(s) URLs can be opened: {{ w.config.url }}</div>
+      {% endif %}
+      {% elif w.type == "crypto_chart" %}
+      {# A re-rendered card loads its chart and calculator anew, at the range
+         and hashrate picked last (static/js/project-card.js). A pick on a
+         widget removed elsewhere re-renders this card without it, saying so
+         (partials_projects.render_widget_gone). settle:0ms readies the range
+         buttons as the chart first swaps in, as their own swaps do. #}
+      <div class="widget-chart"
+           hx-get="/partials/projects/{{ project.slug }}/widgets/{{ w.id }}/chart"
+           hx-trigger="load" hx-swap="innerHTML settle:0ms">
+        <div class="skeleton" style="height: 110px;"></div>
+      </div>
+      {% elif w.type == "mining_calc" %}
+      <div class="widget-calc"
+           hx-get="/partials/projects/{{ project.slug }}/widgets/{{ w.id }}/calc"
+           hx-trigger="load" hx-swap="innerHTML">
+        <div class="skeleton" style="height: 110px;"></div>
+      </div>
+      {% else %}
+      <div class="muted">Unsupported widget type: {{ w.type }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
+    {% set project_chat_prompt = "Use the loaded project context and help me work on this project. Start by summarizing the current status and recommending the next step." %}
+    <a class="btn"
+       href="/hermes?project={{ project.slug | urlencode }}&prefill={{ project_chat_prompt | urlencode }}&autosend=1&source=project-chat&sig={{ autosend_sig(project_chat_prompt, project.slug, 'project-chat') }}"
+       hx-boost="false" aria-label="Chat about this project '{{ project.name }}'"
+       data-project-chat-link="true">
+      Chat about this project
+    </a>
+    <button class="btn" @click="show($el)"{{ " autofocus" if focus_widget_add }}>＋ Add widget</button>
+    <button class="btn btn-danger" style="margin-left: auto;"
+            aria-label="Delete project '{{ project.name }}'"
+            hx-post="/actions/projects/{{ project.slug }}/delete"
+            hx-confirm="Delete project '{{ project.name }}'? Its file is kept in ~/.hermes/projects/.deleted/."
+            hx-vals='{{ {"view": "page", "expect": project.name} | tojson }}'
+            hx-target="closest .project-card" hx-swap="outerHTML"
+            hx-sync="closest .project-card:queue all"
+            data-rerenders data-deletes-card>
+      Delete project
+    </button>
+  </div>
+
+  <div x-show="open" x-cloak class="modal-backdrop" @click.self="close()"
+       @keydown.escape="close()" @keydown.tab="trap($event)">
+    <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="widget-add-title-{{ project.slug }}"
+         tabindex="-1" style="max-width: 480px; outline: none;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+        <h2 class="card-title" id="widget-add-title-{{ project.slug }}" style="margin-bottom: 0; min-width: 0; overflow-wrap: anywhere;">Add widget — {{ project.name }}</h2>
+        <button class="btn" type="button" style="flex-shrink: 0;" @click="close()" aria-label="Close">✕</button>
+      </div>
+      <form hx-post="/actions/projects/{{ project.slug }}/widgets/add"
+            hx-target="closest .project-card" hx-swap="outerHTML"
+            hx-sync="closest .project-card:queue all"
+            data-rerenders>
+        <label class="muted" for="widget-type-{{ project.slug }}">Type</label>
+        <select name="wtype" id="widget-type-{{ project.slug }}" x-model="wtype" data-modal-focus style="margin-bottom: 8px;">
+          <option value="note">Note</option>
+          <option value="link">Link</option>
+          <option value="crypto_chart">Crypto price chart (PEARL / BTC)</option>
+          <option value="mining_calc">PEARL mining profit calculator</option>
+        </select>
+        <input type="text" name="title" placeholder="Widget title" aria-label="Widget title" required style="margin-bottom: 8px;">
+        <div x-show="wtype === 'note'">
+          <textarea name="text" rows="3" placeholder="Note text…" aria-label="Note text" style="margin-bottom: 8px;"></textarea>
+        </div>
+        <div x-show="wtype === 'link'" x-cloak>
+          <input type="text" name="url" placeholder="https://…" aria-label="Link URL" style="margin-bottom: 8px;">
+        </div>
+        <div x-show="wtype === 'crypto_chart'" x-cloak style="margin-bottom: 8px;">
+          <label><input type="checkbox" name="assets" value="pearl" checked> PEARL</label>
+          <label style="margin-left: 10px;"><input type="checkbox" name="assets" value="bitcoin" checked> Bitcoin</label>
+          <div style="margin-top: 6px;">
+            <label class="muted" for="widget-range-{{ project.slug }}">Default range</label>
+            <select name="chart_range" id="widget-range-{{ project.slug }}">
+              <option value="1">1 day</option>
+              <option value="7" selected>7 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+            </select>
+          </div>
+        </div>
+        <div x-show="wtype === 'mining_calc'" x-cloak style="margin-bottom: 8px;">
+          <label class="muted" for="widget-hashrate-{{ project.slug }}">Default hashrate (TH/s)</label>
+          {# Disabled while hidden: an out-of-range value here silently blocked
+             submitting any other widget type (the browser can't show the error).
+             The range is the calculator's (widget_calc.html). #}
+          <input type="number" name="default_hashrate_ths" id="widget-hashrate-{{ project.slug }}" value="1"
+                 step="any" min="0.001" max="1000000"
+                 :disabled="wtype !== 'mining_calc'">
+        </div>
+        <div class="form-error" role="alert"></div>
+        <button class="btn btn-primary" type="submit">Add widget</button>
+        <button class="btn" type="button" @click="close()">Cancel</button>
+      </form>
+    </div>
+  </div>
+  </fieldset>
+</div>
+{% endif %}

@@ -1,0 +1,14 @@
+{# One of a mirror agent's chats, to read: its stored history and nothing
+   else. No live turn, no session id to send to, no Retry or Stop: none of
+   those can exist for an agent on another machine. data-mirror-open names
+   the chat for mirror_chat.js, which marks its row in the lists. #}
+{% if found %}
+{% include "partials/chat_history.html" %}
+<div class="muted fine-print" role="note" data-mirror-open="{{ session_id }}">
+  Read only · as copied from {{ agent.place }} {{ agent.sync.synced_ago or 'earlier' }}
+</div>
+{% else %}
+<div class="muted" role="note" data-mirror-open="{{ session_id }}">
+  This chat isn't in the copy of {{ agent.place }}'s Hermes any more.
+</div>
+{% endif %}

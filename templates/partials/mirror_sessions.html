@@ -1,0 +1,26 @@
+{# A mirror agent's chats, to read (hermes_mirror.html): the side list (this
+   request's target) and the phone's list (out-of-band below), as for the
+   local agent's (chat_sessions.html), without what only a chat that can be
+   continued has: no "+ New chat", no state dot, no "view only" note (they
+   all are). Rows carry data-mirror-session, never data-session-id: chat.js
+   marks, polls and remembers rows by that, for the local agent's chats. #}
+{% macro session_list() %}
+{% for s in sessions %}
+<div class="sess" title="{{ s.title }}" role="button" tabindex="0" data-opens-chat data-mirror-session="{{ s.id }}"
+     hx-get="/partials/chat/session/{{ s.id | urlencode }}?agent={{ agent.id }}" hx-target="#mirror-msgs"
+     hx-swap="innerHTML" hx-sync="this:drop">
+  {{ s.title }}
+  <time>{{ s.when }} · {{ s.source }} · <span class="sess-keep">{{ s.message_count }} msg{{ '' if s.message_count == 1 else 's' }}</span></time>
+</div>
+{% else %}
+<div class="muted fine-print">{% if query %}No chats match “{{ query }}”.{% else %}No chats in the copy yet.{% endif %}</div>
+{% endfor %}
+{% if has_more %}
+<button type="button" class="btn sess-more" hx-get="/partials/chat/sessions?agent={{ agent.id }}"
+        hx-vals='{"limit": {{ next_limit }}}' hx-include="#mirror-sessions-q" hx-target="#mirror-sessions"
+        hx-swap="innerHTML" hx-sync="#mirror-sessions:queue last">Show older chats</button>
+{% endif %}
+{% endmacro %}
+{{ session_list() }}
+<input type="hidden" id="mirror-sessions-limit" name="limit" value="{{ limit }}" hx-swap-oob="true">
+<div id="mirror-sessions-mobile" hx-swap-oob="innerHTML">{{ session_list() }}</div>

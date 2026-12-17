@@ -1,0 +1,31 @@
+{# A repo's Overview: what Hermes wrote about it at its last scan. #}
+{% set scan = repo.scan %}
+{% if scan and scan.unreadable %}
+<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: ~/.hermes/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
+{% elif scan %}
+<div class="markdown-body repo-description">
+  {% if scan.description_html %}{{ scan.description_html | safe }}{% elif scan.summary %}<p>{{ scan.summary }}</p>{% else %}<p class="muted">Hermes left no description.</p>{% endif %}
+</div>
+{% if scan.tech %}
+<div class="repo-tech">{% for t in scan.tech %}<span class="badge badge-muted">{{ t }}</span>{% endfor %}</div>
+{% endif %}
+<div class="muted repo-scan-meta">
+  Scanned {{ scan.scanned_at or "at an unknown time" }}{% if scan.scanned_short %} at <span class="mono">{{ scan.scanned_short }}</span>{% endif %}
+  ({{ scan.scan_kind }} scan).
+  {% if repo.status == "changed" %}
+  {{ repo.default_branch }} is now at <span class="mono">{{ repo.head_short }}</span>: Hermes rescans it at the next {{ scan_times }} run.
+  {% elif repo.status == "offline" %}
+  GitHub couldn't be asked, so whether it has changed since isn't known.
+  {% endif %}
+</div>
+{% elif repo.status == "archived" %}
+<p class="muted">Archived repos aren't scanned.{% if repo.description %} GitHub description: {{ repo.description }}{% endif %}</p>
+{% elif repo.status == "empty" %}
+<p class="muted">This repo has no commits yet, so there is nothing to scan.</p>
+{% else %}
+<p class="muted">Hermes hasn't scanned this repo yet. New repos get a full scan at {{ scan_times }}, up to {{ scans_per_run }} per run, most recently pushed first.</p>
+{% if repo.description %}<p class="muted">GitHub description: {{ repo.description }}</p>{% endif %}
+{% endif %}
+{% if repo.url | http_url %}
+<a class="btn repo-github-link" href="{{ repo.url | http_url }}" target="_blank" rel="noopener" hx-boost="false">Open on GitHub ↗</a>
+{% endif %}

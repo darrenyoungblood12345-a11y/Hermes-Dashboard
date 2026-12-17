@@ -1,0 +1,29 @@
+{# The archive (board.html), newest first: a page of it, then a "Show more"
+   (board_show_more.html) whose answer, the next page, is this too
+   (more_page). A card here keeps the column it left: Unarchive puts it back
+   there. #}
+{% for card in cards %}
+<div class="feed-item board-archived-row" id="board-archived-{{ card.id }}">
+  <span class="feed-time">archived {{ card.archived_age }}</span>
+  <span class="board-archived-title">
+    <span class="agent-tag">{{ card.from.tag }}</span>
+    <button type="button" class="board-card-open" id="board-card-{{ card.id }}-open" aria-haspopup="dialog"{{ " autofocus" if focus_card == card.id }}
+            hx-get="/partials/board/cards/{{ card.id }}" hx-target="#board-modal" hx-swap="innerHTML" hx-sync="this:drop">{{ card.title }}</button>
+    <span class="muted fine-print">{{ card.status_label }}</span>
+  </span>
+  <span class="board-card-actions">
+    <button type="button" class="btn" id="board-archived-{{ card.id }}-restore"
+            hx-post="/actions/board/cards/{{ card.id }}/unarchive"
+            hx-target="#sec-board" hx-swap="innerHTML" hx-sync="#sec-board:drop"
+            aria-label="Put “{{ card.title }}” back on the board">Unarchive</button>
+    <button type="button" class="btn btn-danger" id="board-archived-{{ card.id }}-delete"
+            hx-post="/actions/board/cards/{{ card.id }}/delete"
+            hx-confirm="Delete “{{ card.title }}” and its comments for good?"
+            hx-target="#sec-board" hx-swap="innerHTML" hx-sync="#sec-board:drop"
+            aria-label="Delete “{{ card.title }}”">Delete</button>
+  </span>
+</div>
+{% else %}
+{% if not more_page %}<p class="muted">Nothing archived.</p>{% endif %}
+{% endfor %}
+{% if next %}{% include "partials/board_show_more.html" %}{% endif %}

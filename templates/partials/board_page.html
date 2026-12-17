@@ -1,0 +1,6 @@
+{# A column's next page (its "Show more", partials_board.board_more): the
+   cards, in place of the button, and the next button while there are more. #}
+{% for card in cards %}
+{% include "partials/board_card.html" %}
+{% endfor %}
+{% if next %}{% include "partials/board_show_more.html" %}{% endif %}

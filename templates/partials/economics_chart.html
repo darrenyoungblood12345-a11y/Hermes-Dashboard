@@ -1,0 +1,95 @@
+{# The hashrate chart of one pool source. Context: `chart`
+   (hashrate_chart.build_chart), `chart_id` (unique on the page), `mining_url`
+   and `mining_target` (the card's own address and the section it swaps).
+
+   It sits inside the mining card, so it has no card or heading of its own.
+   The server draws all of it: with scripts off the chart is whole, and
+   static/js/econ-chart.js only adds the reading of single points (the
+   crosshair, its dots and the readout line, whose hint it writes itself).
+
+   The SVG keeps its height and stretches sideways (preserveAspectRatio
+   "none", strokes that don't scale), so a narrow card squeezes the line
+   and never the type: the tick labels and the crosshair's dots are HTML
+   laid over it in percent of its box, full size and round at any width.
+
+   The range buttons work as partials/widget_chart.html's do: data-pick
+   (chat.js) keeps the range clicked last, settle:0ms readies the new
+   buttons at once, and stable ids let htmx hand focus back to the one
+   clicked. Each asks in the one form the card's own poll repeats
+   (partials_economics.mining_href: hours, then worker, empty with no
+   device drawn): chat.js drops an answer whose address isn't the one
+   picked last, so a range asked for in any other spelling would have
+   every later poll dropped and the card frozen. A pick that fails (no
+   answer, or an error) falls back to the address of the card's poll
+   (data-pick-shown, partials/economics_mining.html), for the same reason. #}
+{%- set W, H = chart.width, chart.height -%}
+{%- set plot = chart.plot -%}
+{%- set device = chart.worker -%}
+{%- set device_query = "&worker=" ~ (device | urlencode) -%}
+<div class="econ-chart-panel">
+  <div class="btn-group econ-chart-ranges" role="group" aria-label="Chart range">
+    {%- for r in chart.ranges %}
+    <button id="econ-range-{{ chart_id }}-{{ r.hours }}" class="btn{{ ' active' if r.active }}"
+            aria-pressed="{{ 'true' if r.active else 'false' }}" data-pick
+            hx-get="{{ mining_url }}?hours={{ r.hours }}{{ device_query }}"
+            hx-target="{{ mining_target }}" hx-swap="innerHTML settle:0ms">{{ r.label }}</button>
+    {%- endfor %}
+  </div>
+  {%- if chart.empty %}
+  <p class="muted econ-chart-empty">No hashrate in the last {{ {12: "12 hours", 24: "24 hours", 72: "3 days"}[chart.hours] }}.</p>
+  {%- else %}
+  {#- One row per point for the script, oldest first: x, y, at, H/s, the
+      device's H/s and y (null without a reading then), the time as the
+      axis writes it. #}
+  {%- set rows = [] %}
+  {%- for p in chart.points %}
+  {%- set _ = rows.append([p.x, p.y, p.at, p.hs | round(2),
+                           none if p.worker_hs is none else p.worker_hs | round(2), p.worker_y, p.label]) %}
+  {%- endfor %}
+  {%- set gutter = 100 - plot.x0 / W * 100 %}
+  <div class="econ-chart-readout mono" id="econ-chart-{{ chart_id }}-readout" data-econ-readout aria-live="polite"></div>
+  <div class="econ-chart" id="econ-chart-{{ chart_id }}" data-econ-chart tabindex="0" role="group"
+       aria-label="Hashrate chart. Use the left and right arrow keys to read points."
+       data-points='{{ rows | tojson }}' data-unit="{{ chart.unit }}" data-worker="{{ device }}">
+    <svg class="econ-chart-svg" viewBox="0 0 {{ W }} {{ H }}" preserveAspectRatio="none" role="img" aria-label="{{ chart.summary }}">
+      {%- for t in chart.y_ticks %}
+      <line class="econ-chart-grid{{ ' econ-chart-grid-base' if loop.first }}" x1="{{ plot.x0 }}" x2="{{ plot.x1 }}"
+            y1="{{ t.y }}" y2="{{ t.y }}" vector-effect="non-scaling-stroke" shape-rendering="crispEdges"/>
+      {%- endfor %}
+      {%- if chart.area %}
+      <path class="econ-chart-area" d="{{ chart.area }}"/>
+      {%- endif %}
+      <path class="econ-chart-line" d="{{ chart.line }}" vector-effect="non-scaling-stroke"/>
+      {%- if chart.worker_line %}
+      <path class="econ-chart-device" d="{{ chart.worker_line }}" vector-effect="non-scaling-stroke"/>
+      {%- endif %}
+      <line class="econ-chart-cross" data-econ-cross x1="{{ plot.x1 }}" x2="{{ plot.x1 }}" y1="{{ plot.y0 }}" y2="{{ plot.y1 }}"
+            vector-effect="non-scaling-stroke" shape-rendering="crispEdges"/>
+    </svg>
+    <div class="econ-chart-ticks" aria-hidden="true">
+      <span class="econ-chart-tick econ-chart-ytick econ-chart-unit" style="right: {{ '%.3f' | format(gutter) }}%; top: 0;">{{ chart.unit }}</span>
+      {%- for t in chart.y_ticks %}
+      <span class="econ-chart-tick econ-chart-ytick" style="right: {{ '%.3f' | format(gutter) }}%; top: {{ '%.3f' | format(t.y / H * 100) }}%;">{{ t.label }}</span>
+      {%- endfor %}
+    </div>
+    {#- A time near the right end ends at its mark rather than running off
+        the box. #}
+    <div class="econ-chart-ticks econ-chart-xticks{{ ' econ-chart-xticks-long' if chart.hours > 24 }}" aria-hidden="true">
+      {%- for t in chart.x_ticks %}
+      <span class="econ-chart-tick econ-chart-xtick{{ ' econ-chart-xtick-end' if t.x > plot.x1 - (plot.x1 - plot.x0) * 0.12 }}"
+            style="left: {{ '%.3f' | format(t.x / W * 100) }}%; top: {{ '%.3f' | format((plot.y1 + 6) / H * 100) }}%;">{{ t.label }}</span>
+      {%- endfor %}
+    </div>
+    <span class="econ-chart-dot" data-econ-dot="total" aria-hidden="true"></span>
+    {%- if device %}
+    <span class="econ-chart-dot econ-chart-dot-device" data-econ-dot="worker" aria-hidden="true"></span>
+    {%- endif %}
+  </div>
+  {%- if device %}
+  <div class="econ-chart-legend">
+    <span class="econ-chart-key"><svg viewBox="0 0 18 6" aria-hidden="true"><line class="econ-chart-line" x1="2" y1="3" x2="16" y2="3"/></svg>All devices</span>
+    <span class="econ-chart-key"><svg viewBox="0 0 18 6" aria-hidden="true"><line class="econ-chart-device" x1="2" y1="3" x2="16" y2="3"/></svg>{{ device }}</span>
+  </div>
+  {%- endif %}
+  {%- endif %}
+</div>

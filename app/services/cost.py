@@ -1,0 +1,822 @@
+"""Cost & usage aggregation.
+
+Two sources, shown side by side because they measure different things:
+- state.db usage — what Hermes itself tracked (estimates, and only since cost
+  tracking began ~2026-04-17), per billing route as `hermes insights` counts it.
+- OpenRouter API (/credits, /key) — authoritative account/key-level spend,
+  including usage outside Hermes and before tracking began.
+"""
+import ipaddress
+import json
+import logging
+import sqlite3
+import time
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+from urllib.parse import urlsplit
+
+import httpx
+
+from app import agents
+from app.agent_context import Agent, agent_scope
+from app.cache import ttl_cache
+from app.colors import pct_color
+from app.config import DASHBOARD_DATA_DIR, HERMES_HOME
+from app.dashboard_db import connect_read_only
+
+DASHBOARD_DB = DASHBOARD_DATA_DIR / "dashboard.db"
+from app.db import StateDbUnavailable, query_state_db, state_db_columns, visible_sessions_sql
+from app.services import agent_sync
+from app.services.model_prices import PRICE_FIELDS, list_price, list_value, model_prices
+from app.services.platforms import env_value
+from app.services.sessions_stats import humanize_ago
+
+PERIOD_SECONDS = {
+    "day": 86_400,
+    "week": 7 * 86_400,
+    "month": 30 * 86_400,
+    "year": 365 * 86_400,
+    "all": None,
+}
+# What the Hermes-tracked figures of a period are. state.db has no dated
+# per-call usage (session_model_usage keeps running totals per session), so,
+# as in `hermes insights`, a period counts the sessions that started in it
+# with all their usage, and none of a session started before it.
+PERIOD_WINDOW = {
+    "day": "today",
+    "week": "in the last 7 days",
+    "month": "in the last 30 days",
+    "year": "in the last 365 days",
+    # Nothing starts before it: no session is left out.
+    "all": None,
+}
+PERIOD_SESSIONS_LABEL = {
+    period: f"sessions started {window}" if window else "all sessions"
+    for period, window in PERIOD_WINDOW.items()
+}
+# The visible sessions started before a period that Hermes recorded a model
+# call for in it (session_model_usage.last_seen): the period's figures leave
+# all of their usage out. Each session's usage rows are read by the table's
+# primary key, which starts with session_id.
+EARLIER_SESSIONS_SQL = """
+    SELECT COUNT(*) AS n FROM sessions s
+    WHERE s.started_at < ? AND {shown} AND EXISTS (
+        SELECT 1 FROM session_model_usage u WHERE u.session_id = s.id AND u.last_seen >= ?
+    )
+"""
+
+CLAUDE_PRO_STUB_PATH = DASHBOARD_DATA_DIR / "claude_pro_usage.json"
+ENV_PATH = HERMES_HOME / ".env"
+
+# /key reports calendar UTC periods (the current UTC day, the UTC week from
+# Monday, the UTC month), not the windows the Hermes-tracked figures use (Day
+# since local midnight, then rolling 7/30/365 days); year has no API
+# equivalent, so year and all both fall back to lifetime usage.
+OPENROUTER_PERIOD_FIELD = {
+    "day": "usage_daily",
+    "week": "usage_weekly",
+    "month": "usage_monthly",
+    "year": "usage",
+    "all": "usage",
+}
+# The window each /key figure really covers, shown next to it so "$0.00 this
+# UTC week" isn't read as the same window as the rolling Hermes "week".
+OPENROUTER_PERIOD_LABEL = {
+    "day": "this UTC day",
+    "week": "this UTC week",
+    "month": "this UTC month",
+    "year": "lifetime",
+    "all": "lifetime",
+}
+
+logger = logging.getLogger(__name__)
+
+TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+COST_KEYS = ("estimated_cost_usd", "actual_cost_usd")
+# Hermes' billing mode for a subscription route (OpenAI Codex / ChatGPT): no
+# provider invoice, so `hermes insights` counts those sessions as "Included".
+SUBSCRIPTION_INCLUDED = "subscription_included"
+# The providers a subscription pays for. Hermes also gives a Codex session's
+# fallback calls (OpenRouter, on the first install) the session's subscription mode.
+SUBSCRIPTION_PROVIDERS = frozenset({"openai-codex"})
+# The Claude and Codex importers run hourly: a full import older than this
+# means they have been failing (or the Mac was asleep or offline).
+STALE_IMPORT_SECONDS = 2 * 3600
+# Every run tries every Mac the importer is set up for: a machine it has not
+# tried for a day is no longer one of them (renamed, or left out of --hosts).
+RETIRED_MACHINE_SECONDS = 86400
+# The "By model" rows the card lists; the rest are summed into one line (All
+# has twenty models, most of them a title generation or two).
+MODEL_ROWS = 8
+# The models a mirror agent's own card lists.
+AGENT_CARD_MODELS = 4
+# What a model served from the agent's own machine is called, in place of
+# its provider (Hermes files a llama-server or LM Studio as "custom").
+LOCAL_MODEL_LABEL = "Local model"
+
+
+# The metadata of an external agent's sessions active in a period: last
+# active in it, or with events in it. The events are one list for the query
+# (IN), read once from the (agent, timestamp) index. As a correlated EXISTS,
+# SQLite searched that index's whole period once per session not updated in
+# it, rather than the session's own rows: Month, with most sessions older and
+# a wide window, took 2.3 s of the Cost card's 2.9 s on a home server's store.
+PERIOD_SESSIONS_METADATA_SQL = """
+    SELECT s.metadata_json FROM {table} s
+    WHERE COALESCE(s.updated_at, s.started_at) >= ? OR s.session_id IN (
+        SELECT e.session_id FROM external_agent_events e
+        WHERE e.agent=? AND e.timestamp>=? AND e.timestamp<?
+    )
+"""
+# And, where the Codex importer keeps it, a session with a thread still owed
+# a complete read that was active in the period: a child counted with an
+# older root (folded) adds no event and no time of its own to the root's row.
+# A store without the column (an importer from before it) is read as before.
+PERIOD_PENDING_READS_SQL = """    OR s.attribution_activity_at >= ?
+"""
+
+
+def _period_cutoff(period: str) -> float:
+    if period == "day":
+        # DAY means today on the dashboard host, not the previous 24 hours.
+        return datetime.fromtimestamp(time.time()).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).timestamp()
+    seconds = PERIOD_SECONDS.get(period, 86_400)
+    return 0.0 if seconds is None else time.time() - seconds
+
+
+def _openrouter_key() -> str | None:
+    """OPENROUTER_API_KEY from ~/.hermes/.env, read by the .env parser the
+    Repos tab's token uses (`export KEY=…`, quoted values, trailing
+    comments). Its own copy sent `"sk-or-…" # note` with a quote on (401)."""
+    return env_value("OPENROUTER_API_KEY", ENV_PATH) or None
+
+
+@ttl_cache(60)
+def get_openrouter_account() -> dict | None:
+    """Live account + key usage from the OpenRouter API. None on any failure
+    (offline, key missing) — callers fall back to Hermes-tracked data."""
+    key = _openrouter_key()
+    if not key:
+        return None
+    headers = {"Authorization": f"Bearer {key}"}
+    try:
+        credits = httpx.get(
+            "https://openrouter.ai/api/v1/credits", headers=headers, timeout=5
+        ).json()["data"]
+        key_info = httpx.get(
+            "https://openrouter.ai/api/v1/key", headers=headers, timeout=5
+        ).json()["data"]
+    except Exception:
+        return None
+    total_credits = credits.get("total_credits") or 0
+    total_usage = credits.get("total_usage") or 0
+    return {
+        "total_credits": total_credits,
+        "total_usage": total_usage,
+        "remaining": max(0.0, total_credits - total_usage),
+        "credits_color": pct_color(total_usage, total_credits),
+        "key_usage": {
+            period: key_info.get(field) or 0.0
+            for period, field in OPENROUTER_PERIOD_FIELD.items()
+        },
+    }
+
+
+@ttl_cache(10)
+def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
+    """The period's sessions, and their usage split by billing route.
+
+    The sessions row keeps a session's first route and only its main-loop
+    counters, while Hermes files every API call in session_model_usage under
+    the route that served it, auxiliary work (title generation, compression,
+    vision) included. Summing the sessions rows missed the auxiliary usage and
+    filed a fallback model's usage under the session's first provider (a Codex
+    session's DeepSeek fallback counted as Codex spend). As `hermes insights`
+    does, the counters a session has beyond its per-route rows (sessions from
+    before the table, cumulative gateway updates) stay with its own route.
+    """
+    cutoff = _period_cutoff(period)
+    columns = state_db_columns("sessions")
+    mode = "billing_mode" if "billing_mode" in columns else "NULL AS billing_mode"
+    model = "model" if "model" in columns else "NULL AS model"
+    # Where the route's calls went: a model on the agent's own machine has a
+    # loopback address here (_is_local_route).
+    base_url = "billing_base_url" if "billing_base_url" in columns else "NULL AS billing_base_url"
+    # Like Stats, the sessions Hermes hides aren't counted.
+    shown = visible_sessions_sql("s")
+    sessions = query_state_db(
+        f"SELECT id, message_count, billing_provider, {mode}, {model}, {base_url}, "
+        f"{', '.join(TOKEN_KEYS + COST_KEYS)} "
+        f"FROM sessions s WHERE started_at >= ? AND {shown}",
+        (cutoff,),
+    )
+    routes_by_session = defaultdict(list)
+    usage_columns = state_db_columns("session_model_usage")
+    if usage_columns:
+        usage_url = "u.billing_base_url" if "billing_base_url" in usage_columns else "NULL AS billing_base_url"
+        for route in query_state_db(
+            f"SELECT u.session_id, u.model, u.billing_provider, u.billing_mode, {usage_url}, "
+            + ", ".join(f"u.{key}" for key in TOKEN_KEYS + COST_KEYS)
+            + " FROM session_model_usage u JOIN sessions s ON s.id = u.session_id"
+            f" WHERE s.started_at >= ? AND {shown}",
+            (cutoff,),
+        ):
+            routes_by_session[route["session_id"]].append(route)
+    routes = []
+    for session in sessions:
+        recorded = routes_by_session[session["id"]]
+        routes.extend(recorded)
+        # Rounded so float noise between the two sums isn't a route of its own.
+        rest = {
+            key: round(max(0, (session[key] or 0) - sum(route[key] or 0 for route in recorded)), 9)
+            for key in TOKEN_KEYS + COST_KEYS
+        }
+        if any(rest.values()):
+            routes.append({
+                "session_id": session["id"],
+                "model": session["model"],
+                "billing_provider": session["billing_provider"],
+                "billing_mode": session["billing_mode"],
+                "billing_base_url": session["billing_base_url"],
+                **rest,
+            })
+    return sessions, routes
+
+
+def _earlier_sessions_used(period: str) -> int | None:
+    """How many sessions started before the period were used in it, so the
+    card can say their usage isn't in its figures. None when the state.db
+    doesn't record when a session's usage was last added to (a Hermes from
+    before session_model_usage.last_seen) or can't be read: the card then
+    says nothing rather than claim none were left out."""
+    cutoff = _period_cutoff(period)
+    if not cutoff:
+        return 0
+    try:
+        if "last_seen" not in state_db_columns("session_model_usage"):
+            return None
+        rows = query_state_db(
+            EARLIER_SESSIONS_SQL.format(shown=visible_sessions_sql("s")), (cutoff, cutoff)
+        )
+    except StateDbUnavailable:
+        return None
+    except (sqlite3.Error, OSError):
+        logger.warning("Cost card: couldn't count the earlier sessions used in the period", exc_info=True)
+        return None
+    return rows[0]["n"]
+
+
+def _spent(route: dict) -> float:
+    """The billed figure when Hermes has one, else its estimate."""
+    return route["actual_cost_usd"] or route["estimated_cost_usd"] or 0.0
+
+
+def _included(route: dict) -> bool:
+    """Usage a subscription covered. On the first install, OpenRouter calls inside Codex
+    sessions carry the subscription mode, and read as "included in
+    subscription" on the OpenRouter card: so the route must be a subscription
+    provider's too. Hermes prices a subscription route at $0, so one with a
+    recorded cost was charged whatever its mode says."""
+    return (
+        route["billing_mode"] == SUBSCRIPTION_INCLUDED
+        and route["billing_provider"] in SUBSCRIPTION_PROVIDERS
+        and not _spent(route)
+    )
+
+
+def _is_local_route(route: dict) -> bool:
+    """Whether the route's calls went to a model on the agent's own machine:
+    a loopback address, whichever way it is spelled."""
+    try:
+        host = urlsplit(route.get("billing_base_url") or "").hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _totals(sessions: list[dict], routes: list[dict]) -> dict:
+    return {
+        "cost_usd": round(sum(_spent(route) for route in routes), 4),
+        "messages": sum(session["message_count"] or 0 for session in sessions),
+        "sessions": len(sessions),
+        "tokens": {
+            key.removesuffix("_tokens"): sum(route[key] or 0 for route in routes)
+            for key in TOKEN_KEYS
+        },
+    }
+
+
+def _mirror_usage(agent: Agent, period: str) -> tuple[list[dict], list[dict]] | None:
+    """The period's sessions and routes in a mirror's copy of its agent's
+    state.db, None when there is no copy yet or it can't be read: the other
+    agent's figures still show."""
+    try:
+        with agent_scope(agent):
+            return _usage_by_route(period)
+    except StateDbUnavailable:
+        return None
+    except (sqlite3.Error, OSError):
+        logger.warning("Cost card: couldn't read %s's synced usage", agent.label, exc_info=True)
+        return None
+
+
+def _agent_models(routes: list[dict]) -> list[dict]:
+    """An agent's usage per model, most tokens first, for its own card. A
+    model is "included" when a subscription covered all of its usage."""
+    groups = defaultdict(lambda: {"tokens": 0, "sessions": set(), "included": True})
+    for route in routes:
+        local = _is_local_route(route)
+        provider = LOCAL_MODEL_LABEL if local else _provider_label(route["billing_provider"] or "unattributed")
+        group = groups[route["model"] or "Unknown model", provider, local]
+        group["tokens"] += sum(route[key] or 0 for key in TOKEN_KEYS)
+        group["sessions"].add(route["session_id"])
+        group["included"] = group["included"] and _included(route)
+    rows = [
+        {"model": model, "provider": provider, "local": local, "included": group["included"],
+         "tokens": group["tokens"], "sessions": len(group["sessions"])}
+        for (model, provider, local), group in groups.items() if group["tokens"]
+    ]
+    return sorted(rows, key=lambda row: row["tokens"], reverse=True)
+
+
+def _subscription_coverage(routes: list[dict]) -> tuple[int, int]:
+    """The sessions a subscription paid for all of, and the tokens it paid
+    for. A session that also ran a local or free model, or was charged for a
+    call, is not one, though its subscription calls' tokens count. In a
+    session with an included route, an uncharged route on the subscription's
+    provider is the subscription's too: Hermes files a subscription model's
+    title generation there without the subscription billing mode."""
+    subscribed = {route["session_id"] for route in routes if _included(route)}
+
+    def covered(route: dict) -> bool:
+        return (
+            route["session_id"] in subscribed
+            and route["billing_provider"] in SUBSCRIPTION_PROVIDERS
+            and not _spent(route)
+        )
+
+    used = [route for route in routes if _spent(route) or any(route[key] for key in TOKEN_KEYS)]
+    outside = {route["session_id"] for route in used if not covered(route)}
+    tokens = sum(route[key] or 0 for route in used if covered(route) for key in TOKEN_KEYS)
+    return len(subscribed - outside), tokens
+
+
+def _agent_share(agent: Agent, usage: tuple[list[dict], list[dict]] | None, earlier: int | None) -> dict:
+    """One agent's part of the card's figures (the summary's "agents"), with
+    the sessions it started before the period and used in it (`earlier`)."""
+    sessions, routes = usage or ([], [])
+    totals = _totals(sessions, routes)
+    models = _agent_models(routes)
+    included_sessions, included_tokens = _subscription_coverage(routes)
+    return {
+        "id": agent.id, "label": agent.label, "tag": agent.tag, "place": agent.place,
+        "is_local": not agent.is_mirror,
+        # False: a mirror with no copy to read. Its figures are zeros.
+        "available": usage is not None,
+        **totals,
+        "total_tokens": sum(totals["tokens"].values()),
+        # What a subscription covered (OpenAI Codex): the card says so rather
+        # than show a $0 that reads as nothing used, and says "Included in
+        # subscription" only when it covered all of the usage.
+        "included_sessions": included_sessions,
+        "included_tokens": included_tokens,
+        "models": models[:AGENT_CARD_MODELS],
+        "more_models": max(0, len(models) - AGENT_CARD_MODELS),
+        "earlier_sessions": earlier,
+        "sync": agent_sync.sync_status(agent) if agent.is_mirror else None,
+    }
+
+
+def get_cost_summary(period: str) -> dict:
+    """The card's headline figures. With mirror agents set up (app/agents.py)
+    they add every agent's usage, and "agents" has each one's share, the
+    local agent's first; without, the summary is the local agent's alone and
+    has no such key."""
+    usage = _usage_by_route(period)
+    shares = [_agent_share(agents.local_agent(), usage, _earlier_sessions_used(period))]
+    for agent in agents.mirror_agents():
+        mirrored = _mirror_usage(agent, period)
+        with agent_scope(agent):
+            earlier = _earlier_sessions_used(period) if mirrored is not None else None
+        shares.append(_agent_share(agent, mirrored, earlier))
+    # What the figures leave out, from the agents that can tell: None when
+    # none can, so the card claims nothing.
+    known = [share["earlier_sessions"] for share in shares if share["earlier_sessions"] is not None]
+    summary = {
+        "period": period,
+        "sessions_label": PERIOD_SESSIONS_LABEL.get(period, PERIOD_SESSIONS_LABEL["day"]),
+        "period_window": PERIOD_WINDOW.get(period, PERIOD_WINDOW["day"]),
+        "earlier_sessions": sum(known) if known else None,
+        "total_cost_usd": round(sum(share["cost_usd"] for share in shares), 4),
+        "total_messages": sum(share["messages"] for share in shares),
+        "total_sessions": sum(share["sessions"] for share in shares),
+        "tokens": {
+            key.removesuffix("_tokens"): sum(share["tokens"][key.removesuffix("_tokens")] for share in shares)
+            for key in TOKEN_KEYS
+        },
+        "models": get_model_usage(period),
+    }
+    if len(shares) > 1:
+        summary["agents"] = shares
+    return summary
+
+
+def _model_rows(routes: list[dict], prices: dict, agent_tag: str | None = None) -> list[dict]:
+    """One agent's usage per model and provider (get_model_usage's rows).
+    A model run on the agent's own machine is named as that, apart from the
+    same provider's remote usage, and has no list price: its file name may
+    end like a listed model's id, which would price it as that model."""
+    listed = {}
+    groups = defaultdict(lambda: {
+        "tokens": dict.fromkeys(TOKEN_KEYS, 0), "used_usd": 0.0, "list_value_usd": None,
+        "included": False, "listed": None,
+    })
+    for route in routes:
+        model = route["model"] or ""
+        local = _is_local_route(route)
+        group = groups[model, route["billing_provider"] or "", local]
+        tokens = {key: route[key] or 0 for key in TOKEN_KEYS}
+        for key in TOKEN_KEYS:
+            group["tokens"][key] += tokens[key]
+        group["used_usd"] += _spent(route)
+        group["included"] = group["included"] or _included(route)
+        if local or _spent(route) or not any(tokens.values()):
+            continue
+        if model not in listed:
+            listed[model] = list_price(model, prices)
+        if not listed[model]:
+            continue
+        group["listed"] = listed[model]
+        group["list_value_usd"] = (group["list_value_usd"] or 0.0) + list_value(tokens, listed[model][1])
+    return [
+        {
+            "model": model or "Unknown model",
+            "provider": LOCAL_MODEL_LABEL if local else _provider_label(provider or "unattributed"),
+            "tokens": {key.removesuffix("_tokens"): count for key, count in group["tokens"].items()},
+            "total_tokens": sum(group["tokens"].values()),
+            "used_usd": round(group["used_usd"], 4),
+            "included": group["included"],
+            "list_value_usd": None if group["list_value_usd"] is None else round(group["list_value_usd"], 4),
+            # The listed model the value was priced as, and its $ per 1M tokens.
+            "list_model": group["listed"] and group["listed"][0],
+            "rates": group["listed"] and {
+                key.removesuffix("_tokens"): group["listed"][1][key] for key in PRICE_FIELDS
+            },
+            # Only where they say something: one agent's rows are as before.
+            **({"local": True} if local else {}),
+            **({"agent_tag": agent_tag} if agent_tag else {}),
+        }
+        for (model, provider, local), group in groups.items()
+        if group["used_usd"] or any(group["tokens"].values())
+    ]
+
+
+def get_model_usage(period: str) -> dict:
+    """The period's usage per model and provider, each priced as itself.
+
+    Hermes's own figure where it recorded one: its estimate at the model's
+    price when each call was made. Where it recorded none (a subscription
+    covered the call, or its provider has no price), the same tokens at the
+    model's own list price, as `list_value_usd`: what they are worth, not a
+    charge, so it never joins the spent total. The card used to show such
+    usage as $0.00 next to its tokens, which read as one cheap rate for every
+    model.
+    """
+    _, routes = _usage_by_route(period)
+    # Fetched here, as the local agent: the price list is nobody's in particular.
+    prices = model_prices()
+    mirrors = agents.mirror_agents()
+    if not mirrors:
+        rows = _model_rows(routes, prices)
+    else:
+        # Every agent's models in one table, each row tagged with its agent.
+        rows = _model_rows(routes, prices, agents.local_agent().tag)
+        for agent in mirrors:
+            mirrored = _mirror_usage(agent, period)
+            rows += _model_rows(mirrored[1], prices, agent.tag) if mirrored else []
+    rows.sort(
+        key=lambda row: (row["used_usd"] + (row["list_value_usd"] or 0.0), row["total_tokens"]),
+        reverse=True,
+    )
+    rest = rows[MODEL_ROWS:]
+    return {
+        "rows": rows[:MODEL_ROWS],
+        "more": {
+            "count": len(rest),
+            "total_tokens": sum(row["total_tokens"] for row in rest),
+            "used_usd": round(sum(row["used_usd"] for row in rest), 4),
+            "list_value_usd": round(sum(row["list_value_usd"] or 0.0 for row in rest), 4),
+        } if rest else None,
+        # What the usage a subscription covered is worth at list price: its
+        # rows, listed or not. Whole rows, so the headline is the sum of what
+        # the table shows (Hermes files a subscription model's title
+        # generation without the subscription billing mode).
+        "subscription_value_usd": round(
+            sum(row["list_value_usd"] or 0.0 for row in rows if row["included"]), 4
+        ),
+    }
+
+
+@ttl_cache(10)
+def get_plan_cards(period: str) -> list[dict]:
+    _, routes = _usage_by_route(period)
+    providers = defaultdict(lambda: {"used_usd": 0.0, "tokens": 0, "sessions": set(), "included": set()})
+    for route in routes:
+        usage = providers[route["billing_provider"] or "unattributed"]
+        usage["used_usd"] += _spent(route)
+        usage["tokens"] += sum(route[key] or 0 for key in TOKEN_KEYS)
+        usage["sessions"].add(route["session_id"])
+        if _included(route):
+            usage["included"].add(route["session_id"])
+    account = get_openrouter_account()
+    if account:
+        # The key's figure for the period is shown even when no Hermes session
+        # used OpenRouter in it: the key is used outside Hermes too.
+        providers.setdefault("openrouter", providers.default_factory())
+    window = PERIOD_WINDOW.get(period, PERIOD_WINDOW["day"])
+    cards = []
+    for provider, usage in sorted(
+        providers.items(), key=lambda item: (item[1]["used_usd"], item[1]["tokens"]), reverse=True
+    ):
+        card = {
+            "label": _provider_label(provider),
+            "used_usd": round(usage["used_usd"], 4),
+            "sessions": len(usage["sessions"]),
+            # Sessions whose usage here came with a subscription: "included",
+            # not spent.
+            "included_sessions": len(usage["included"]),
+            "tokens": usage["tokens"],
+            # The sessions these figures are: those started in the period.
+            "started_label": f"started {window}" if window else None,
+            "is_stub": False,
+            "api": None,
+        }
+        if provider == "openrouter" and account:
+            # Year and all already show the key's lifetime usage: no second line.
+            shows_lifetime = OPENROUTER_PERIOD_FIELD.get(period) == OPENROUTER_PERIOD_FIELD["all"]
+            card["api"] = {
+                "period_usage": round(account["key_usage"].get(period, 0.0), 2),
+                "lifetime_usage": None if shows_lifetime else round(account["key_usage"]["all"], 2),
+                "period_label": OPENROUTER_PERIOD_LABEL.get(period, period),
+            }
+        cards.append(card)
+    if account:
+        cards.append({
+            "label": "OpenRouter Credits",
+            "is_stub": False,
+            "is_credits": True,
+            "used": round(account["total_usage"], 2),
+            "limit": round(account["total_credits"], 2),
+            "remaining": round(account["remaining"], 2),
+            "color": account["credits_color"],
+        })
+    codex_card = _codex_cli_card(period)
+    if codex_card:
+        cards.append(codex_card)
+    cards.append(_claude_pro_card(period))
+    return cards
+
+
+def _provider_label(provider: str) -> str:
+    from app.services.model import FRIENDLY_PROVIDER_NAMES
+
+    # .title() produced "Openrouter" / "Openai-Codex".
+    return FRIENDLY_PROVIDER_NAMES.get(provider) or provider.replace("-", " ").replace("_", " ").title()
+
+
+def _external_agent_card(agent: str, label: str, period: str) -> dict:
+    """Aggregate message-time usage; never attribute a session's lifetime to today."""
+    if agent not in {"claude", "codex"}:
+        raise ValueError("Unsupported external agent")
+    start, end = _period_cutoff(period), time.time()
+    card = {
+        "label": label, "is_stub": False, "is_external": True,
+        "sessions": 0, "messages": 0, "tokens": 0,
+        "main_tokens": 0, "subagent_tokens": 0, "main_messages": 0, "subagent_messages": 0,
+        "unit_label": "msgs", "used_usd": 0.0, "api": None,
+        "latest_title": None, "latest_project": None,
+        "usage_available": False, "coverage_complete": False, "incomplete_sessions": 0, "imported_sessions": 0,
+        "last_import": None, "import_stale": False, "note": None, "legacy_unattributed_threads": 0,
+        "machine_imports": None,
+    }
+    if not DASHBOARD_DB.exists():
+        card["note"] = "No transcript import yet."
+        return card
+    try:
+        # Its own mode=ro connection read nothing after a killed writer left a
+        # hot journal, until the next import opened the file.
+        with closing(connect_read_only(DASHBOARD_DB)) as db:
+            tables = {r[0] for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            table = f"{agent}_sessions"
+            if table in tables:
+                card["imported_sessions"] = db.execute(
+                    f"SELECT COUNT(*) FROM {table}"
+                ).fetchone()[0]
+            if "external_agent_events" not in tables:
+                card["note"] = (
+                    "Saved session summaries need a timestamped backfill."
+                    if card["imported_sessions"] else "No transcript import yet."
+                )
+                return card
+            state = None
+            if "external_agent_import_state" in tables:
+                state = db.execute(
+                    "SELECT imported_at FROM external_agent_import_state WHERE agent=?",
+                    (agent,),
+                ).fetchone()
+            # Why the import is not current: the importer's latest run, when it
+            # failed after the last full import, imported nothing.
+            failed_run = ""
+            if "external_agent_import_runs" in tables:
+                run = db.execute(
+                    "SELECT ran_at, error FROM external_agent_import_runs WHERE agent=?",
+                    (agent,),
+                ).fetchone()
+                if run and run["error"] and (not state or run["ran_at"] > state[0]):
+                    failed_run = (f" The last run, {humanize_ago(run['ran_at'])}, imported nothing: "
+                                  f"{run['error'].rstrip('.')}.")
+            machines = []
+            if "external_agent_import_machines" in tables:
+                machines = _configured_machines(db, agent)
+                card["machine_imports"] = _machine_imports(machines)
+            has_events = db.execute(
+                "SELECT 1 FROM external_agent_events WHERE agent=? LIMIT 1", (agent,)
+            ).fetchone()
+            if not state and not has_events:
+                card["note"] = "No timestamped transcript import yet." + failed_run
+                return card
+            card["usage_available"] = True
+            if state:
+                card["last_import"] = datetime.fromtimestamp(state[0]).astimezone().strftime(
+                    "%b %d %H:%M %Z"
+                )
+                # Every period runs to now, so each one lacks the usage since
+                # a stale import, a period that shows no activity included.
+                card["import_stale"] = end - state[0] > STALE_IMPORT_SECONDS
+            # With several Macs, the import state is the latest import of
+            # any: one fresh Mac's stood for another that was not read. One
+            # Mac's import is the state, as before there were two.
+            behind = _machines_behind(machines, start, end) if len(machines) > 1 else []
+            # An import from before the period (23:56 for Day at 01:30) has
+            # read none of it: no activity in it would be unconfirmed.
+            card["coverage_complete"] = (state is not None and not card["import_stale"]
+                                         and state[0] >= start and not behind)
+            # Messages and tokens alike: the headline counts main and subagent
+            # work, and the main/subagent split adds up to it.
+            row = db.execute("""
+                SELECT COUNT(DISTINCT session_id) AS sessions,
+                       COALESCE(SUM(CASE WHEN role IN ('user','assistant') THEN 1 ELSE 0 END),0) AS messages,
+                       COALESCE(SUM(CASE WHEN role IN ('user','assistant')
+                           AND is_subagent=0 THEN 1 ELSE 0 END),0) AS main_messages,
+                       COALESCE(SUM(CASE WHEN role IN ('user','assistant')
+                           AND is_subagent=1 THEN 1 ELSE 0 END),0) AS subagent_messages,
+                       COALESCE(SUM(total_tokens),0) AS tokens,
+                       COALESCE(SUM(CASE WHEN is_subagent=0 THEN total_tokens ELSE 0 END),0) AS main_tokens,
+                       COALESCE(SUM(CASE WHEN is_subagent=1 THEN total_tokens ELSE 0 END),0) AS subagent_tokens
+                FROM external_agent_events
+                WHERE agent=? AND timestamp>=? AND timestamp<?
+            """, (agent, start, end)).fetchone()
+            card.update(dict(row))
+            if table in tables:
+                latest = db.execute(f"""
+                    SELECT s.title,s.project_path FROM {table} s
+                    JOIN external_agent_events e ON e.session_id=s.session_id
+                    WHERE e.agent=? AND e.timestamp>=? AND e.timestamp<?
+                    GROUP BY s.session_id ORDER BY MAX(e.timestamp) DESC LIMIT 1
+                """, (agent, start, end)).fetchone()
+                if latest:
+                    card["latest_title"], card["latest_project"] = latest
+            note = "Message-time usage; streamed snapshots deduplicated."
+            if table in tables:
+                columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+                if "metadata_json" in columns:
+                    # Only sessions active in the period: with events in it, or
+                    # last active in it (their undated usage may fall in it).
+                    # Counting every session warned on a Day without activity.
+                    sql, params = PERIOD_SESSIONS_METADATA_SQL.format(table=table), (start, agent, start, end)
+                    if "attribution_activity_at" in columns:
+                        sql, params = sql + PERIOD_PENDING_READS_SQL, (*params, start)
+                    for metadata_row in db.execute(sql, params):
+                        try:
+                            metadata = json.loads(metadata_row[0] or "{}")
+                            incomplete = not isinstance(metadata, dict) or bool(
+                                metadata.get("period_attribution_incomplete")
+                            )
+                        except (TypeError, ValueError):
+                            incomplete = True
+                            metadata = {}
+                        if isinstance(metadata, dict):
+                            history = metadata.get("unattributed_thread_history")
+                            if isinstance(history, dict):
+                                card["legacy_unattributed_threads"] += len(history)
+                        card["incomplete_sessions"] += int(incomplete)
+            if card["incomplete_sessions"]:
+                card["coverage_complete"] = False
+                note += f" {card['incomplete_sessions']} sessions have incomplete event attribution; totals may be lower bounds."
+            # The latest import of several Macs is not a full one of them all.
+            last_import = "the latest import" if len(machines) > 1 else "the last full import"
+            if not state:
+                lead = "Partial coverage: known reports only; a full transcript import is needed."
+            elif card["import_stale"]:
+                lead = (f"Stale: {last_import} was {humanize_ago(state[0])} (it runs hourly), "
+                        "so recent usage may be missing.")
+            elif state[0] < start:
+                lead = (f"Partial coverage: {last_import} was {humanize_ago(state[0])}, "
+                        "before this period began, so this period's usage may be missing.")
+            elif behind:
+                lead = (f"Partial coverage: {' and '.join(behind)}, so "
+                        f"{'its' if len(behind) == 1 else 'their'} usage in this period may be missing.")
+            else:
+                lead = ""
+            # A failed run is named whenever it is newer than the last full
+            # import, not only once that import is stale: the hourly Codex
+            # run fails most hours while the Mac sleeps.
+            if lead or failed_run:
+                note = (lead + failed_run).lstrip() + " " + note
+            if card["legacy_unattributed_threads"]:
+                note += (f" {card['legacy_unattributed_threads']} legacy subagent histories are preserved "
+                         "but excluded from dated usage because own and inherited tokens cannot be safely separated.")
+            if agent == "claude":
+                note += (" Includes nested subagent tokens and both cache types."
+                         " Msgs are typed prompts and replies, not tool results."
+                         " Counts transcript replies only: side calls Claude Code records"
+                         " only in its cost state (such as /insights) are not included.")
+            else:
+                note += " Cached input is not added twice."
+                if table in tables:
+                    missing = db.execute(f"""
+                        SELECT COUNT(*) FROM {table} s WHERE NOT EXISTS (
+                            SELECT 1 FROM external_agent_events e
+                            WHERE e.agent=? AND e.session_id=s.session_id
+                        )
+                    """, (agent,)).fetchone()[0]
+                    if missing:
+                        note += f" {missing} catalog threads lack timestamped rollout coverage."
+            card["note"] = note
+    except sqlite3.Error:
+        card["usage_available"] = False
+        card["note"] = "Saved usage could not be read; totals are unavailable."
+    return card
+
+
+def _configured_machines(db: sqlite3.Connection, agent: str) -> list[sqlite3.Row]:
+    """The Macs the importer reads now, by name: each one's last import
+    (None yet: never) and latest run. A Mac never imported is one of them
+    while the runs try it; a retired one (RETIRED_MACHINE_SECONDS) is not."""
+    rows = db.execute(
+        "SELECT machine, imported_at, ran_at, error FROM external_agent_import_machines"
+        " WHERE agent=? ORDER BY machine",
+        (agent,),
+    ).fetchall()
+    latest = max((row["ran_at"] for row in rows), default=0)
+    return [row for row in rows if row["ran_at"] >= latest - RETIRED_MACHINE_SECONDS]
+
+
+def _machine_imports(machines: list[sqlite3.Row]) -> str | None:
+    """Each Mac's import, in brief, once the importer reads more than one
+    ("Laptop 1 imported 12 minutes ago · Laptop 2 last imported 3 days ago").
+    None for one machine: "Last full import" is its import."""
+    if len(machines) < 2:
+        return None
+    return " · ".join(
+        f"{row['machine']} not imported yet" if row["imported_at"] is None
+        # Its latest run imported nothing: an import older than the others'.
+        else f"{row['machine']} {'last imported' if row['error'] else 'imported'} {humanize_ago(row['imported_at'])}"
+        for row in machines
+    )
+
+
+def _machines_behind(machines: list[sqlite3.Row], start: float, end: float) -> list[str]:
+    """Each Mac whose store is not read for the period, and since when: never
+    imported, an import the hourly runs should have replaced (stale), or one
+    from before the period began. The rule one Mac's import is held to."""
+    behind = []
+    for row in machines:
+        imported_at = row["imported_at"]
+        if imported_at is None:
+            behind.append(f"{row['machine']} has not imported yet")
+        elif end - imported_at > STALE_IMPORT_SECONDS:
+            behind.append(f"{row['machine']} last imported {humanize_ago(imported_at)}")
+        elif imported_at < start:
+            behind.append(f"{row['machine']} last imported {humanize_ago(imported_at)}, before this period began")
+    return behind
+
+
+def _codex_cli_card(period: str) -> dict:
+    return _external_agent_card("codex", "Codex CLI / ChatGPT", period)
+
+
+def _claude_pro_card(period: str) -> dict:
+    # Always a card: a period without usage reads "No activity", never
+    # "Not tracked" (the stub fallback this replaced).
+    return _external_agent_card("claude", "Claude Pro", period)

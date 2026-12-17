@@ -1,0 +1,17 @@
+{# The id lets htmx put focus back on the select after its save re-renders it.
+   "default" is always offered: it unsets the level, so Hermes uses its own. #}
+<select id="chat-effort-select" name="effort" title="Reasoning effort — agent-wide Hermes setting, applies from your next message"
+        hx-post="/chat/effort" hx-trigger="change" hx-target="#chat-effort" hx-swap="innerHTML"
+        hx-confirm="Set the agent-wide reasoning effort to {value}? This also changes it for Discord and CLI chats.">
+  {% if current not in levels %}
+  <option value="{{ current }}" selected>{{ current }}</option>
+  {% endif %}
+  {% for level in levels %}
+  <option value="{{ level }}" {{ "selected" if level == current }}>{{ level }}</option>
+  {% endfor %}
+</select>
+{% if saved %}<span class="badge badge-muted setting-saved" title="agent.reasoning_effort updated">saved</span>{% endif %}
+{# In place of "saved" while the select's save is in flight (app.css). #}
+<span class="badge badge-muted setting-saving" hidden>saving…</span>
+{# A message badge (div.badge keeps its case): it quotes the CLI command and values. #}
+{% if action_error %}<div class="badge badge-red" role="alert">{{ action_error }}</div>{% endif %}

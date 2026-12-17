@@ -1,0 +1,80 @@
+{% import "partials/economics_macros.html" as m %}
+{# Income sources (economics.get_balance "income"): amounts entered by hand,
+   and pool wallets, whose figure is the pool's estimate at their 24 h
+   average hashrate: live, stale (the pool's last good answer) or
+   Unavailable, never a guess. Adding or removing a pool wallet adds or
+   takes away its mining card, so those answer with a page reload
+   (actions_economics.py). The rest is as in economics_costs.html. #}
+{% if close_dialog %}<div id="econ-modal" hx-swap-oob="innerHTML"></div>{% endif %}
+{% set rows = balance.income.rows %}
+<div class="card">
+  <h2 class="card-title">Income sources</h2>
+  {% if notice %}
+  <div class="badge badge-yellow econ-notice" role="alert">{{ notice }}</div>
+  {% endif %}
+  {% if not rows and not balance.broken %}
+  <div class="muted econ-empty" id="econ-income-empty">No income sources yet. Add your pool wallet to chart its mining, or enter an income by hand.</div>
+  {% endif %}
+  {% if rows %}
+  <div class="econ-scroll" id="econ-income-table" tabindex="0" role="region" aria-label="Income sources">
+    <table class="econ-table econ-list">
+      <thead>
+        <tr>
+          <th scope="col">Source</th>
+          <th scope="col">Basis</th>
+          <th scope="col" class="econ-num">Per month</th>
+          <th scope="col"><span class="sr-only">Change</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% set pool = row.kind == "moneroocean" %}
+        <tr id="econ-income-{{ row.id }}">
+          <td>
+            <div class="econ-row-name">{{ row.name }}
+              {%- if pool and row.available %} <span class="badge {{ 'badge-yellow' if row.stale else 'badge-green' }}"
+                {%- if row.stale %} title="The pool couldn't be reached: this is its last good answer"{% endif %}>{{ "stale" if row.stale else "live" }}</span>{% endif %}</div>
+            {% if row.note %}<div class="muted fine-print">{{ row.note }}</div>{% endif %}
+          </td>
+          <td class="econ-billed">{{ row.basis }}</td>
+          <td class="econ-num">
+            {{ m.usd(row.monthly_usd if row.available else none) }}
+            {% if pool and row.available and row.xmr_month is not none %}<div class="muted fine-print">{{ m.xmr_rate(row.xmr_month) }} a month</div>{% endif %}
+          </td>
+          <td>
+            <div class="econ-row-actions">
+              <button id="econ-income-{{ row.id }}-edit" type="button" class="btn btn-quiet" aria-label="Edit {{ row.name }}"
+                      hx-get="/partials/economics/income/{{ row.id }}/edit" hx-target="#econ-modal" hx-swap="innerHTML"
+                      hx-sync="this:drop"{{ " autofocus" if focus == "econ-income-" ~ row.id ~ "-edit" }}>Edit</button>
+              <form class="econ-remove" hx-post="/actions/economics/income/{{ row.id }}/remove"
+                    hx-confirm="{{ ('Remove “' ~ row.name ~ '” and its mining card?') if pool else ('Remove “' ~ row.name ~ '” from the income?') }}"
+                    hx-target="#sec-econ-income" hx-swap="innerHTML" hx-sync="#sec-econ-income:drop">
+                {% if pool %}{% set shown = {"kind": row.kind, "name": row.name, "wallet": row.wallet, "note": row.note} %}
+                {%- else %}{% set shown = {"kind": row.kind, "name": row.name, "amount_usd": row.amount_usd, "cadence": row.cadence, "note": row.note} %}{% endif %}
+                <input type="hidden" name="shown" value='{{ shown | tojson }}'>
+                <button id="econ-income-{{ row.id }}-remove" type="submit" class="btn btn-danger" aria-label="Remove {{ row.name }}">Remove</button>
+                <div class="form-error" role="alert"></div>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="econ-total">
+          <th scope="row">Total{% if balance.income.partial %} <span class="badge badge-yellow">partial</span>{% endif %}</th>
+          <td></td>
+          <td class="econ-num">{{ m.usd(balance.income.monthly_usd) }}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <div class="econ-card-actions">
+    <button id="econ-income-add" type="button" class="btn"
+            hx-get="/partials/economics/income/new" hx-target="#econ-modal" hx-swap="innerHTML"
+            hx-sync="this:drop"{{ " autofocus" if focus == "econ-income-add" }}>Add income</button>
+    <button id="econ-pool-add" type="button" class="btn"
+            hx-get="/partials/economics/income/pool/new" hx-target="#econ-modal" hx-swap="innerHTML"
+            hx-sync="this:drop"{{ " autofocus" if focus == "econ-pool-add" }}>Add pool wallet</button>
+  </div>
+</div>

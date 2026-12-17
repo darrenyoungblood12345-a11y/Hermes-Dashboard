@@ -1,0 +1,34 @@
+{# A Daily overview suggestion's status, given date, index, s (the suggestion
+   with its done and in_progress flags, or none once it is gone) and
+   is_example. partials/daily_overview.html renders one per suggestion, and
+   the reply to its "Do it" (actions.py daily_dispatch) replaces it whole.
+   An "In progress" hand-off ends in Home's absence, on the Hermes page or in
+   the background, and the card loads only once: the badge stayed until a
+   reload, even after a failed run made "Do it" usable again. While it runs,
+   its status re-reads the card and swaps in just its own new status
+   (hx-select), so entries opened or scrolled stay put. Once it is Done or
+   Do it, the new status has no poll and polling stops. A "Do it" that finds
+   its hand-off already running (started in another tab) gets this same
+   polling status back: a bare badge there never refreshed. #}
+{% set status_id = "daily-" ~ date ~ "-" ~ index %}
+<span id="{{ status_id }}"
+      {%- if s and s.in_progress and not is_example %}
+      hx-get="/partials/daily-overview" hx-trigger="every 10s"
+      hx-select="#{{ status_id }}" hx-swap="outerHTML"
+      {%- endif %}>
+  {% if is_example %}
+  <span class="muted fine-print" style="margin-left: 8px;">(example — nothing to run)</span>
+  {% elif not s %}
+  <span class="badge badge-red" style="margin-left: 8px;">suggestion not found</span>
+  {% elif s.done %}
+  <span class="badge badge-muted" style="margin-left: 8px;">Done</span>
+  {% elif s.in_progress %}
+  <span class="badge badge-muted" style="margin-left: 8px;">In progress</span>
+  {% else %}
+  <button class="btn" style="margin-left: 8px; padding: 2px 10px;"
+          aria-label="Do it: {{ s.text }}"
+          hx-post="/actions/daily/dispatch"
+          hx-vals='{"date": "{{ date }}", "index": {{ index }}}'
+          hx-target="closest span" hx-swap="outerHTML">Do it</button>
+  {% endif %}
+</span>

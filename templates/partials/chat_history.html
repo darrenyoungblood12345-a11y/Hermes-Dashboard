@@ -1,0 +1,69 @@
+{# A chat's stored history, message by message: the local agent's chat (chat_messages.html)
+   and a mirror agent's read-only one (mirror_transcript.html) show it alike. #}
+{# data-job-id on a user message: the finished dashboard turn that sent it (chat.js drops a late answer to that send).
+   data-at: when a message was stored (ISO), shown while /timestamps is on (chat.js showMessageTimes). #}
+{% for m in messages %}
+  {% if m.kind == 'user' or (not m.kind and m.role == 'user') %}
+<div class="msg user"{% if m.job_id %} data-job-id="{{ m.job_id }}"{% endif %}{% if m.at %} data-at="{{ m.at }}"{% endif %}><div class="msg-body mobile-scroll">
+  {%- if m.sender %}<span class="msg-sender" style="display: block; font-size: 0.75rem; opacity: 0.75;">{{ m.sender }}</span>{% endif %}{{ m.text }}</div>{% if m.attachments %}{% with files=m.attachments %}{% include "partials/chat_message_files.html" %}{% endwith %}{% endif %}</div>
+  {% elif m.kind == 'activity' %}
+{# A turn that was stopped reads as the live run's panel did once stopped. #}
+<details class="agent-run-panel historical-run" data-state="{{ m.state or 'completed' }}"{% if m.open %} open{% endif %}>
+  <summary class="agent-run-summary">
+    <span class="run-state">{{ '■ STOPPED' if m.state == 'stopped' else '✓ COMPLETED' }}</span>
+    {# Worded and labelled as the live run's panel once it is over (chat.js). #}
+    <span class="run-summary-text">{{ m.summary }}</span>
+    <span class="run-elapsed">HISTORY</span>
+  </summary>
+  <div class="agent-run-body">
+    <div class="run-meta-grid historical-meta" aria-label="Model information">
+      <div><span>MODEL</span><strong>{{ m.model or 'unknown' }}</strong></div>
+      <div><span>PROVIDER</span><strong>{{ m.provider or 'unknown' }}</strong></div>
+      <div><span>REASONING</span><strong>{{ m.reasoning or '—' }}</strong></div>
+      <div><span>SESSION</span><strong>{{ m.session or '—' }}</strong></div>
+    </div>
+    <div class="run-section-heading"><span>ACTIVITY</span><span>{{ m.tool_count }} tool {{ m.tool_count|plural('call') }}</span></div>
+    <div class="tool-timeline mobile-scroll">
+      {% for tool in m.timeline %}
+      {% if tool.note is defined %}
+      {# Narration: what Hermes said before more work, not its answer. #}
+      <div class="tool-note"><span class="terminal-prompt">›</span><div class="tool-note-body markdown-body">{{ tool.note_html|safe }}</div></div>
+      {% else %}
+      <details class="tool-event status-{{ tool.status }} kind-{{ tool.kind }}" data-tool-id="{{ tool.id }}" data-status="{{ tool.status }}">
+        <summary>
+          <span class="tool-index">[{{ '%02d'|format(tool.index) }}]</span>
+          <span class="tool-status-icon"{% if tool.status not in ('completed', 'failed', 'cancelled', 'denied') %} title="No result was recorded for this call"{% endif %}>{{ {'completed': '✓', 'failed': '✕', 'cancelled': '⊘', 'denied': '⊘'}.get(tool.status, '●') }}</span>
+          <span class="tool-kind">{{ tool.kind|upper }}</span>
+          <span class="tool-title">{{ tool.title }}</span>
+          {# From when Hermes stored the call to when it stored the result, shown as chat.js shows it. #}
+          <span class="tool-duration">{% if tool.elapsed_ms is number %}{{ '%dms'|format(tool.elapsed_ms) if tool.elapsed_ms < 1000 else '%.1fs'|format(tool.elapsed_ms / 1000) }}{% endif %}</span>
+        </summary>
+        {% if tool.detail %}<pre class="tool-detail">{{ tool.detail }}</pre>{% endif %}
+      </details>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+</details>
+  {% elif m.kind == 'event' %}
+{# Hermes's one-line events (a model switch, a finished background process), as its CLI shows them on resume. #}
+<div class="history-event" role="note">{{ m.text }}</div>
+  {% elif m.kind == 'compaction' %}
+{# Where Hermes compacted the conversation: the turns above stay readable here, the model works from the summary. #}
+<details class="history-compaction">
+  <summary>Context compacted · Hermes summarised the turns above for the model</summary>
+  {% if m.summary_html %}<div class="history-compaction-summary markdown-body">{{ m.summary_html|safe }}</div>{% endif %}
+</details>
+  {% elif m.kind == 'assistant' or m.role == 'assistant' %}
+<article class="final-response historical-response"{% if m.at %} data-at="{{ m.at }}"{% endif %}>
+  <header class="final-response-header mobile-stack">
+    <div><span class="final-response-kicker">HERMES</span><strong>FINAL RESPONSE</strong></div>
+    <div class="final-response-actions">
+      <span class="final-response-meta">{% if m.model %}{{ m.model }}{% endif %}{% if m.model and m.provider %} · {% endif %}{% if m.provider %}{{ m.provider }}{% endif %}</span>
+      <button type="button" class="copy-response-btn" data-copy-response>Copy response</button>
+    </div>
+  </header>
+  <div class="final-response-body markdown-body" data-final-body>{{ m.html|safe }}</div>
+</article>
+  {% endif %}
+{% endfor %}

@@ -1,0 +1,17 @@
+{% from "components/macros.html" import project_card_progress %}
+{# The response to a task checkbox that was saved (actions.py
+   project_task_toggle). The box swaps nothing (hx-swap="none",
+   partials/project_task.html): it already shows the saved state. An expanded
+   card (/projects) gets its new progress out of band; a project modal shows no
+   progress, and its list re-fetches on projects-changed. Both empty their
+   error slot, out of band: an error from an earlier refused or failed try
+   ("changed elsewhere… try again") stayed after this one went through. The
+   slot keeps its data-action-error mark (static/js/chat.js). #}
+{% if project %}
+{% if view == "inline" %}
+{{ project_card_progress(project, oob=true) }}
+<div id="proj-error-{{ project.slug }}" data-action-error hx-swap-oob="true"></div>
+{% else %}
+<div id="project-detail-error-{{ scope }}" data-action-error hx-swap-oob="true"></div>
+{% endif %}
+{% endif %}

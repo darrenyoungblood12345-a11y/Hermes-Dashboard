@@ -1,0 +1,596 @@
+"""Keep each mirror agent's copy of its Hermes home up to date.
+
+A mirror (app/agents.py) is another machine's Hermes, shown read-only from a
+copy under the dashboard's data folder:
+
+    agents/<id>/sync.json            how the last pull went
+    agents/<id>/snapshots/000042/    one complete copy, shaped like ~/.hermes
+    agents/<id>/home -> snapshots/000042
+
+A pull runs agent_collector.py on the other machine over ssh (or on a local
+folder, for tests and the fixture) and reads the tar it writes. Nothing from
+the archive is trusted: each member must be a regular file with a name and
+size this module expects, and the copy only replaces the last one, in one
+rename of the `home` link, once the whole archive arrived and checked out.
+
+Pages never wait on a pull: ensure_fresh() starts one on a thread when the
+copy is due, and the page shows the copy it has.
+"""
+import errno
+import fcntl
+import json
+import logging
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+from app import cache
+from app.agent_context import Agent
+from app.agents import mirror_agents
+from app.services import chat_files, disk_space, mirror_config
+from app.services.sessions_stats import humanize_ago
+
+logger = logging.getLogger(__name__)
+
+# Off in tests (tests/conftest.py): nothing starts a pull by itself there.
+ENABLED = True
+COLLECTOR = Path(__file__).with_name("agent_collector.py")
+# A page that is open asks every few seconds; the copy is pulled again once
+# it is this old, or this long after a pull that failed (a sleeping laptop).
+SYNC_INTERVAL_S = 180
+FAILURE_BACKOFF_S = 300
+# Older than this, a copy is shown as stale rather than current.
+STALE_AFTER_S = 900
+# The other machine's `hermes cron list` and `hermes --version` are run this
+# often at most, or when its cron jobs change.
+CLI_REFRESH_S = 3600
+CONNECT_TIMEOUT_S = 8
+DEADLINE_S = 300
+# The disk keeps this free whatever arrives: Hermes's state.db and the
+# dashboard's own store are on it too. One reserve with the chat's uploads
+# (disk_space), which every chunk a pull writes is measured against.
+MIN_FREE_BYTES = disk_space.MIN_FREE_BYTES
+NO_ROOM = "not enough free disk space for a new copy"
+# A member is written this much at a time, each piece only once the disk has
+# room for it.
+WRITE_CHUNK_BYTES = 1024 * 1024
+MAX_DB_BYTES = 1024 ** 3
+MAX_TEXT_BYTES = 2 * 1024 * 1024
+MAX_TOTAL_BYTES = MAX_DB_BYTES + 512 * 1024 * 1024
+MAX_MEMBERS = 5000
+ERROR_CHARS = 200
+
+_SEGMENT = r"(?!\.{1,2}/)[^/\\\x00]{1,200}"
+# name pattern -> the largest size a member with that name may have.
+MEMBER_RULES = (
+    (re.compile(r"state\.db"), MAX_DB_BYTES),
+    (re.compile(r"config\.yaml"), MAX_TEXT_BYTES),
+    (re.compile(r"memories/(MEMORY|USER)\.md"), MAX_TEXT_BYTES),
+    (re.compile(rf"skills/(?:{_SEGMENT}/){{0,16}}SKILL\.md"), MAX_TEXT_BYTES),
+    (re.compile(rf"cron/output/{_SEGMENT}/{_SEGMENT}\.md"), 0),
+    (re.compile(r"cron_list\.txt"), MAX_TEXT_BYTES),
+    (re.compile(r"version\.txt"), MAX_TEXT_BYTES),
+    (re.compile(r"env_keys\.json"), MAX_TEXT_BYTES),
+    (re.compile(r"manifest\.json"), MAX_TEXT_BYTES),
+)
+# Read into memory and written out again in this module's own words.
+IN_MEMORY = frozenset(("config.yaml", "env_keys.json", "manifest.json"))
+ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+FINGERPRINT = re.compile(r"v\d+:[a-z0-9:]{1,120}")
+# What each part of the collection is in the copy: a file, or a folder.
+PART_PATHS = {
+    "state.db": "state.db",
+    "config.yaml": "config.yaml",
+    "memories": "memories",
+    "skills": "skills",
+    "cron_output": "cron/output",
+    "cron_list": "cron_list.txt",
+    "version": "version.txt",
+    "env_keys": "env_keys.json",
+}
+CLI_PARTS = ("cron_list", "version")
+
+_lock = threading.Lock()
+_running: set[str] = set()
+
+
+class SyncError(RuntimeError):
+    """A pull that failed: the copy the mirror had stays."""
+
+
+class NoRoom(SyncError):
+    """The disk has no room for the copy: no other host would change that."""
+
+
+def _no_room_error() -> OSError:
+    return OSError(errno.ENOSPC, "no room on the disk over its reserve")
+
+
+def _room_for(path: Path, size: int) -> bool:
+    """Whether *size* bytes fit on *path*'s disk over the reserve and the
+    room promised to unfinished chat uploads. Call under disk_space.space_lock."""
+    return disk_space.room_for(path, size, chat_files.promised_bytes())
+
+
+# --- state ------------------------------------------------------------------
+
+def _root(agent: Agent) -> Path:
+    return agent.home.parent
+
+
+def read_state(agent: Agent) -> dict:
+    try:
+        state = json.loads((_root(agent) / "sync.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Text for this user only, as _write_member leaves the files it takes."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+        out.write(text)
+
+
+def _write_state(agent: Agent, state: dict) -> None:
+    root = _root(agent)
+    root.mkdir(parents=True, exist_ok=True)
+    temp = root / "sync.json.next"
+    _write_private(temp, json.dumps(state, indent=1))
+    os.replace(temp, root / "sync.json")
+
+
+def sync_status(agent: Agent) -> dict:
+    """How current the mirror's copy is, for the pages:
+    never (no copy yet), offline (the last pull failed: the copy shown is the
+    last one that worked), stale (older than STALE_AFTER_S), or synced."""
+    state = read_state(agent)
+    synced_at = state.get("synced_at")
+    if not synced_at:
+        kind = "never"
+    elif state.get("error"):
+        kind = "offline"
+    elif time.time() - synced_at > STALE_AFTER_S:
+        kind = "stale"
+    else:
+        kind = "synced"
+    return {
+        "state": kind,
+        "running": agent.id in _running,
+        "synced_at": synced_at,
+        "synced_ago": humanize_ago(synced_at) if synced_at else None,
+        "collected_at": state.get("collected_at"),
+        "finished_at": state.get("attempted_at"),
+        "duration_s": state.get("duration_s"),
+        "host": state.get("host"),
+        "error": state.get("error"),
+        "part_errors": state.get("part_errors") or {},
+    }
+
+
+# --- when to pull -----------------------------------------------------------
+
+def ensure_fresh(agent: Agent) -> None:
+    """Start a pull on a thread when the mirror's copy is due. Never waits."""
+    if not ENABLED or not agent.is_mirror:
+        return
+    state = read_state(agent)
+    wait = FAILURE_BACKOFF_S if state.get("error") else SYNC_INTERVAL_S
+    if time.time() - (state.get("attempted_at") or 0) >= wait:
+        request_sync(agent)
+
+
+def ensure_all_fresh() -> None:
+    for agent in mirror_agents():
+        ensure_fresh(agent)
+
+
+def request_sync(agent: Agent, force: bool = False) -> bool:
+    """Start a pull now unless one is running. With *force* (Sync now), the
+    other machine sends everything again, changed or not."""
+    with _lock:
+        if agent.id in _running:
+            return False
+        _running.add(agent.id)
+    try:
+        _spawn(agent, force)
+    except BaseException:
+        with _lock:
+            _running.discard(agent.id)
+        raise
+    return True
+
+
+def _spawn(agent: Agent, force: bool) -> None:
+    threading.Thread(
+        target=_run_in_thread, args=(agent, force), name=f"agent-sync:{agent.id}", daemon=True,
+    ).start()
+
+
+def _run_in_thread(agent: Agent, force: bool) -> None:
+    try:
+        sync_agent(agent, force)
+    except Exception:
+        logger.exception("Syncing %s failed unexpectedly", agent.label)
+    finally:
+        with _lock:
+            _running.discard(agent.id)
+
+
+# --- the pull ---------------------------------------------------------------
+
+def sync_agent(agent: Agent, force: bool = False) -> dict:
+    """Pull the mirror's copy now and return the new sync state. A failure is
+    recorded in the state (and the last copy kept), not raised."""
+    root = _root(agent)
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    with open(root / ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return read_state(agent)  # another process is pulling it
+        state, started = read_state(agent), time.time()
+        try:
+            state = _pull(agent, state, force)
+            state["error"] = None
+            logger.info("Synced %s in %.1fs", agent.label, time.time() - started)
+        except SyncError as error:
+            state["error"] = str(error)[:ERROR_CHARS]
+            logger.warning("Couldn't sync %s: %s", agent.label, error)
+        except Exception as error:
+            # Recorded like any failure, so the next pull waits its turn
+            # instead of every page load trying again.
+            state["error"] = f"unexpected error: {error}"[:ERROR_CHARS]
+            logger.exception("Syncing %s failed unexpectedly", agent.label)
+        finally:
+            shutil.rmtree(root / "incoming", ignore_errors=True)
+        state["attempted_at"] = time.time()
+        state["duration_s"] = round(state["attempted_at"] - started, 2)
+        _write_state(agent, state)
+    return state
+
+
+def _source(agent: Agent) -> str:
+    return f"local:{agent.source_dir}" if agent.source_dir else f"ssh:{agent.remote_home}"
+
+
+def _collector_args(agent: Agent, state: dict, force: bool) -> list[str]:
+    home = str(agent.source_dir) if agent.source_dir else agent.remote_home
+    args = ["--home", home]
+    if agent.remote_hermes:
+        args += ["--hermes", agent.remote_hermes]
+    if force or state.get("source") != _source(agent):
+        return args
+    if state.get("db_fingerprint") and (agent.home / "state.db").is_file():
+        args += ["--have-db", state["db_fingerprint"]]
+    if state.get("cli_fingerprint") and time.time() - (state.get("cli_at") or 0) < CLI_REFRESH_S:
+        args += ["--have-cli", state["cli_fingerprint"]]
+    return args
+
+
+def ssh_command(agent: Agent, host: str, options: tuple[str, ...], args: list[str]) -> list[str]:
+    """The collector, read from stdin by the other machine's Python. One
+    remote word per argument (shlex.quote): the remote shell splits nothing."""
+    remote = " ".join(shlex.quote(part) for part in (agent.remote_python, "-", *args))
+    return [
+        "ssh", "-T", "-C", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S}",
+        # A laptop that sleeps mid-transfer: give up rather than hang.
+        "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+        # "--": ssh reads nothing after it as an option, whatever the host
+        # or the command starts with.
+        *options, "--", host, remote,
+    ]
+
+
+def _attempts(agent: Agent, args: list[str]) -> list[tuple[str, list[str], bool]]:
+    """(name, command, collector on stdin) for each way to reach the agent."""
+    if agent.source_dir:
+        return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args], False)]
+    return [(host, ssh_command(agent, host, options, args), True) for host, options in agent.hosts]
+
+
+def _pull(agent: Agent, state: dict, force: bool) -> dict:
+    root = _root(agent)
+    with disk_space.space_lock:
+        if not _room_for(root, 0):
+            raise NoRoom(NO_ROOM)
+    args = _collector_args(agent, state, force)
+    errors = []
+    for name, command, on_stdin in _attempts(agent, args):
+        incoming = root / "incoming"
+        shutil.rmtree(incoming, ignore_errors=True)
+        incoming.mkdir(mode=0o700)
+        try:
+            manifest, texts = _receive(command, on_stdin, incoming)
+        except NoRoom:
+            raise
+        except SyncError as error:
+            errors.append(f"{name}: {error}" if len(agent.hosts) > 1 else str(error))
+            continue
+        return _publish(agent, state, incoming, manifest, texts, name)
+    raise SyncError("; ".join(errors) or "no way to reach the agent is set up")
+
+
+def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, dict[str, bytes]]:
+    """Run the collector and take its archive into *incoming*. Returns the
+    manifest and the members kept in memory (IN_MEMORY)."""
+    with tempfile.TemporaryFile() as errors:
+        stdin = open(COLLECTOR, "rb") if on_stdin else subprocess.DEVNULL
+        try:
+            process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as error:
+            raise SyncError(f"could not start {command[0]}: {error.strerror or error}") from error
+        finally:
+            if on_stdin:
+                stdin.close()
+        timed_out = threading.Event()
+
+        def stop():
+            timed_out.set()
+            process.kill()
+
+        timer = threading.Timer(DEADLINE_S, stop)
+        timer.start()
+        stopped = False
+        try:
+            try:
+                received = _extract(process.stdout, incoming)
+                # The padding after the archive's end mark: a collector cut
+                # off while writing it would exit with an error of its own.
+                process.stdout.read(2 * tarfile.RECORDSIZE)
+            except (tarfile.TarError, OSError, EOFError, ValueError) as error:
+                received = error
+            process.stdout.close()
+            if isinstance(received, Exception):
+                # An ssh that could not connect ends by itself and says why;
+                # one still sending an archive we refused is stopped.
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    stopped = True
+                    process.kill()
+            code = process.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            raise SyncError(f"timed out after {DEADLINE_S}s")
+        if isinstance(received, OSError) and received.errno == errno.ENOSPC:
+            # The disk had no room for what was sent: that, not what the
+            # collector said once its output was cut off.
+            raise NoRoom(NO_ROOM) from received
+        if code != 0 and not stopped:
+            errors.seek(0)
+            said = errors.read().decode("utf-8", errors="replace").strip().splitlines()
+            raise SyncError(said[-1][:ERROR_CHARS] if said else f"the collector exited with {code}")
+        if isinstance(received, Exception):
+            raise SyncError(f"the archive was not usable: {received}") from received
+    return received
+
+
+def _rule(name: str) -> int | None:
+    """The size limit for a member named *name*, None for a name no rule allows."""
+    if posixpath.normpath(name) != name or name.startswith("/"):
+        return None
+    return next((limit for pattern, limit in MEMBER_RULES if pattern.fullmatch(name)), None)
+
+
+def _extract(stream, incoming: Path) -> tuple[dict, dict[str, bytes]]:
+    """Read the archive member by member. Only regular files with an allowed
+    name and size are taken, none twice, and the manifest must come last and
+    list exactly what arrived. Raises ValueError for anything else."""
+    names, texts, total, manifest = [], {}, 0, None
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            if manifest is not None:
+                raise ValueError("a member follows the manifest")
+            name = member.name
+            limit = _rule(name) if member.isreg() else None
+            if limit is None:
+                raise ValueError(f"unexpected member {name[:80]!r}")
+            if name in names or len(names) >= MAX_MEMBERS:
+                raise ValueError(f"duplicate or too many members ({name[:80]!r})")
+            if member.size > limit:
+                raise ValueError(f"{name[:80]!r} is larger than allowed")
+            total += member.size
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError("the archive is larger than allowed")
+            source = archive.extractfile(member)
+            if name in IN_MEMORY:
+                data = source.read(member.size + 1)
+                if len(data) != member.size:
+                    raise ValueError(f"{name!r} is cut short")
+                if name == "manifest.json":
+                    try:
+                        manifest = json.loads(data)
+                    except RecursionError as error:
+                        raise ValueError("the manifest is nested too deeply") from error
+                else:
+                    texts[name] = data
+            else:
+                _write_member(incoming / name, source, member)
+            names.append(name)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("parts"), dict):
+        raise ValueError("the archive has no manifest: it was cut short")
+    listed = manifest.get("members") or []
+    if not isinstance(listed, list) or not all(isinstance(name, str) for name in listed):
+        raise ValueError("the manifest doesn't list its members by name")
+    if sorted(listed) != sorted(name for name in names if name != "manifest.json"):
+        raise ValueError("the archive doesn't match its manifest")
+    return manifest, texts
+
+
+def _write_member(dest: Path, source, member: tarfile.TarInfo) -> None:
+    """Write a member to *dest*, a chunk at a time. Each chunk is measured
+    and written under the disk's lock, as the chat's uploads are, so pulls
+    of several mirrors at once and uploads all stop at the reserve: OSError
+    ENOSPC when a chunk would cross it (_receive fails the pull, and the
+    incoming folder goes with it)."""
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    written = 0
+    with open(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        while chunk := source.read(WRITE_CHUNK_BYTES):
+            written += len(chunk)
+            if written > member.size:
+                raise ValueError(f"{member.name!r} is longer than it says")
+            with disk_space.space_lock:
+                if not _room_for(dest.parent, len(chunk)):
+                    raise _no_room_error()
+                out.write(chunk)
+                out.flush()
+    if written != member.size:
+        raise ValueError(f"{member.name!r} is cut short")
+    # The other machine's time of change (Activity lists changes by it),
+    # never one in the future.
+    mtime = min(max(0, member.mtime), time.time())
+    os.utime(dest, (mtime, mtime))
+
+
+# --- putting the new copy in place ------------------------------------------
+
+def _check_db(path: Path) -> None:
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                raise ValueError("it failed SQLite's integrity check")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                raise ValueError("it has no sessions table")
+            if str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
+                raise ValueError("it is in write-ahead mode")
+    except sqlite3.Error as error:
+        raise ValueError(str(error)) from error
+
+
+def _fingerprint(value) -> str:
+    """A fingerprint the collector named, to hand back to it next time
+    (--have-db, --have-cli), or "" for anything that isn't one: it goes on a
+    command line, where a leading "-" would read as an option."""
+    return value if isinstance(value, str) and FINGERPRINT.fullmatch(value) else ""
+
+
+def _env_keys(data: bytes) -> str:
+    names = json.loads(data)
+    if not isinstance(names, list) or not all(isinstance(name, str) and ENV_KEY.fullmatch(name) for name in names):
+        raise ValueError("not a list of key names")
+    return json.dumps(sorted(set(names)))
+
+
+def _carry_over(previous: Path | None, incoming: Path, relative: str) -> bool:
+    """Put the last copy's file or folder at *relative* in the new one, as
+    hard links (same data, same times), in place of whatever was sent for it.
+    False when the last copy has none: the new one then has none either."""
+    dest = incoming / relative
+    if dest.is_dir():
+        shutil.rmtree(dest)
+    else:
+        dest.unlink(missing_ok=True)
+    source = previous / relative if previous else None
+    if source is None or not source.exists():
+        return False
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if source.is_dir():
+        shutil.copytree(source, dest, copy_function=os.link)
+    else:
+        os.link(source, dest)
+    return True
+
+
+def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: dict[str, bytes], host: str) -> dict:
+    """Finish the copy in *incoming* (what was sent, plus what the last copy
+    keeps for parts that were unchanged or failed) and make it the mirror."""
+    root = _root(agent)
+    previous = agent.home.resolve() if agent.home.exists() else None
+    parts = {name: str(manifest["parts"].get(name) or "missing") for name in PART_PATHS}
+    part_errors = {}
+
+    def failed(part: str, why: str) -> None:
+        parts[part] = f"error: {why}"[:ERROR_CHARS]
+
+    if parts["config.yaml"] == "ok":
+        try:
+            projected = mirror_config.project_config(texts["config.yaml"].decode("utf-8", errors="replace"))
+            _write_private(incoming / "config.yaml", projected)
+        except (KeyError, ValueError) as error:
+            failed("config.yaml", str(error))
+    if parts["env_keys"] == "ok":
+        try:
+            _write_private(incoming / "env_keys.json", _env_keys(texts["env_keys.json"]))
+        except (KeyError, ValueError) as error:
+            failed("env_keys", str(error))
+    if parts["state.db"] == "ok":
+        try:
+            _check_db(incoming / "state.db")
+        except (OSError, ValueError) as error:
+            failed("state.db", f"the copied database was not usable: {error}")
+            # What looking at a write-ahead database left beside it.
+            for stray in ("state.db-wal", "state.db-shm"):
+                (incoming / stray).unlink(missing_ok=True)
+    for part, relative in PART_PATHS.items():
+        status = parts[part]
+        if status == "ok":
+            continue
+        # Whatever was sent for a part its sender doesn't call whole is not
+        # kept: it was never checked (a database), or isn't all of it.
+        carried = _carry_over(previous if status != "missing" else None, incoming, relative)
+        if status == "missing":
+            continue
+        if status != "unchanged":
+            part_errors[part] = status.removeprefix("error: ")
+        elif not carried and part not in CLI_PARTS:
+            part_errors[part] = "nothing to carry over"
+    if not (incoming / "state.db").is_file():
+        raise SyncError(part_errors.get("state.db") or "the agent has no session database")
+
+    # One past the copy in use as well as the last one recorded: with a
+    # sync.json that was lost or is behind, the number recorded is the copy
+    # being read, which must stay until the new one is in place.
+    in_use = int(previous.name) if previous and previous.name.isdecimal() else 0
+    number = max(int(state.get("snapshot") or 0), in_use) + 1
+    snapshots = root / "snapshots"
+    snapshots.mkdir(exist_ok=True, mode=0o700)
+    target = snapshots / f"{number:06d}"
+    shutil.rmtree(target, ignore_errors=True)
+    os.replace(incoming, target)
+    if agent.home.is_dir() and not agent.home.is_symlink():
+        # A copy put there as a plain folder: keep it as a snapshot once.
+        os.replace(agent.home, snapshots / f"{number - 1:06d}-folder")
+    link = root / "home.next"
+    link.unlink(missing_ok=True)
+    os.symlink(Path("snapshots") / target.name, link)
+    os.replace(link, agent.home)
+    cache.drop_scope(agent.id)
+    # The copy before this one stays for a request that is still reading it.
+    keep = {target.name, previous.name if previous else ""}
+    for old in snapshots.iterdir():
+        if old.name not in keep:
+            shutil.rmtree(old, ignore_errors=True)
+
+    now = time.time()
+    collected_at = manifest.get("collected_at")
+    db_error = "state.db" in part_errors
+    cli_ran = any(parts[part] != "unchanged" for part in CLI_PARTS)
+    return {
+        **state,
+        "snapshot": number,
+        "synced_at": now,
+        "collected_at": collected_at if isinstance(collected_at, (int, float)) else None,
+        "host": host,
+        "source": _source(agent),
+        # Sent again next time when this copy's database isn't the one named.
+        "db_fingerprint": "" if db_error else _fingerprint(manifest.get("db_fingerprint")),
+        "cli_fingerprint": _fingerprint(manifest.get("cli_fingerprint")),
+        "cli_at": now if cli_ran else state.get("cli_at"),
+        "parts": parts,
+        "part_errors": part_errors,
+    }

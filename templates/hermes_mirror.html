@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{# The Hermes page for a mirror agent (app/agents.py): another machine's
+   Hermes, shown from the copy the dashboard keeps. To look at, never to act
+   on: no message box, no settings, no jobs. A page of its own rather than
+   hermes.html with parts left out: chat.js drives that page by its ids
+   (#chat-msgs, #chat-sessions, #chat-session-id, .chat-main) and would
+   restore, poll and mark the local agent's chats here. This page has none
+   of those ids, so all chat.js does on it is the nav's unread dot.
+   Sections that show the copy load it again when a pull has ended
+   (agent-synced, from the sync card), except the two with a state of their
+   own to keep: the Memory store shown and the Skills search. #}
+{% block content %}
+{# The page's heading, for a screen reader's heading list; the nav shows where you are. #}
+<h1 class="sr-only">Hermes · {{ agent.label }}</h1>
+{% include "partials/agent_bar.html" %}
+<section id="sec-agent-sync" hx-get="/partials/agents/{{ agent.id }}/sync" hx-trigger="load" class="skeleton"></section>
+
+<div class="card">
+  <h2 class="card-title">Hermes Chat · {{ agent.label }}</h2>
+  <div class="chat">
+    <div class="chat-side">
+      <input type="search" id="mirror-sessions-q" class="chat-sessions-search" name="q"
+             placeholder="Search chats…" aria-label="Search past chats" autocomplete="off" data-sessions-q
+             hx-get="/partials/chat/sessions?agent={{ agent.id }}" hx-trigger="input changed delay:300ms, search"
+             hx-target="#mirror-sessions" hx-swap="innerHTML" hx-sync="#mirror-sessions:queue last">
+      <div id="mirror-sessions" hx-get="/partials/chat/sessions?agent={{ agent.id }}"
+           hx-trigger="load, agent-synced from:body" hx-include="#mirror-sessions-q, #mirror-sessions-limit"
+           hx-sync="this:queue last" hx-disinherit="*"></div>
+      <input type="hidden" id="mirror-sessions-limit" name="limit" value="30">
+    </div>
+    <div class="chat-read">
+      <details class="chat-mobile-sessions mini-card">
+        <summary>
+          Past sessions
+          <span class="muted">Tap to open a chat</span>
+        </summary>
+        <input type="search" id="mirror-sessions-q-mobile" class="chat-sessions-search" name="q"
+               placeholder="Search chats…" aria-label="Search past chats" autocomplete="off" data-sessions-q
+               hx-get="/partials/chat/sessions?agent={{ agent.id }}" hx-trigger="input changed delay:300ms, search"
+               hx-target="#mirror-sessions" hx-swap="innerHTML" hx-sync="#mirror-sessions:queue last">
+        <div id="mirror-sessions-mobile" class="chat-mobile-sessions-list"></div>
+      </details>
+      {# A Tab stop: a transcript longer than the box scrolls from the keyboard. #}
+      <div class="msgs" id="mirror-msgs" tabindex="0" role="region" aria-label="Chat transcript">
+        <div class="muted">Pick a chat to read it.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row">
+  <section id="sec-version" hx-get="/partials/version?agent={{ agent.id }}" hx-trigger="load, agent-synced from:body" class="skeleton"></section>
+  <section id="sec-model" hx-get="/partials/model?agent={{ agent.id }}" hx-trigger="load, agent-synced from:body" class="skeleton"></section>
+  <section id="sec-memory-gauge" hx-get="/partials/memory?scope=condensed&agent={{ agent.id }}" hx-trigger="load, agent-synced from:body" class="skeleton"></section>
+</div>
+
+<section id="sec-stats" hx-get="/partials/stats?agent={{ agent.id }}" hx-trigger="load, agent-synced from:body" class="skeleton"></section>
+<section id="sec-tasks" hx-get="/partials/tasks?agent={{ agent.id }}" hx-trigger="load, agent-synced from:body" class="skeleton"></section>
+<section id="sec-memory-full" hx-get="/partials/memory?scope=full&store=memory&agent={{ agent.id }}" hx-trigger="load"
+         hx-swap="innerHTML settle:0ms" class="skeleton"></section>
+<section id="sec-skills-full" hx-get="/partials/skills?mode=full&agent={{ agent.id }}" hx-trigger="load" class="skeleton"></section>
+{% if agent.web_ui_url %}
+<a href="{{ agent.web_ui_url }}" target="_blank" rel="noopener" class="webui-link-button">Open {{ agent.place }}'s Hermes Web UI →</a>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,543 @@
+"""Cron jobs (scheduled) and running-task detection.
+
+`hermes cron list` has no --json flag (verified), so this parses its
+indented key-value text format:
+
+    <job_id> [active|paused]
+      Name:      ...
+      Schedule:  ...
+      Next run:  ISO timestamp
+      Last run:  ISO timestamp  ok|<status>: <error>|...
+      ⚠ The result was not delivered: ...
+
+A last run's error is printed raw, so one that spans lines goes on below
+its `Last run:` row, unindented: a no-agent script's is "Script exited with
+code 1" and then its `stderr:` / `stdout:` (cron/scheduler_script.py), the
+part that says what went wrong.
+
+The state isn't only active/paused: Hermes lists a `[completed]` job whose
+next run is `None`. Hermes v0.22 prints `Overdue:   <stamp>  (1h 10m ago — the
+job has not fired; …)` in place of `Next run:` once an active job's next run
+is 15 min past (hermes_cli/cron.py _next_run_row), and words the last run and
+the `⚠` lines below it as _last_run_display and _job_warnings do. Older builds
+printed `error: …` and `⚠ Delivery failed: …`.
+
+A job is "running" while its agent session is open in state.db: the
+scheduler creates a session with source 'cron' and sets ended_at when the run
+finishes. (`~/.hermes/cron/.tick.lock` is no signal: the ticker keeps that
+file and re-touches it every minute.) Before the gateway ran cron, the
+session was `cron_<job_id>_<YYYYMMDD_HHMMSS>`; since, it is `local-<sha256>`,
+and only its admission names the job (cron_run_sql).
+"""
+import logging
+import re
+import sqlite3
+import time
+from datetime import datetime
+
+from app.agent_context import Agent, current_agent
+from app.cache import swr_cache
+from app.db import StateDbUnavailable, delegated_session_sql, query_state_db, state_db_columns
+from app.hermes_cli import run_hermes
+
+logger = logging.getLogger(__name__)
+
+JOB_HEADER_RE = re.compile(r"^\s{0,4}([0-9a-f]{8,16})\s+\[([\w-]+)\]\s*$")
+FIELD_RE = re.compile(r"^\s+([A-Za-z ]+):\s+(.*)$")
+# The rows Hermes prints under a job (hermes_cli/cron.py _job_rows, each
+# `    {label + ':':<11}{value}`, and _job_warnings): a multi-line last-run
+# error goes on until one of these, a job, or the blank line after the job.
+JOB_ROW_RE = re.compile(
+    r"^ {4}(?:(?:Name|Schedule|Repeat|Next run|Overdue|Deliver|Skills|Script|Monitor|Changed|Mode|Timezone"
+    r"|Grace|Workdir|Python|Last run|Dispatch|Execution):\s|⚠ |Delivery still in progress)"
+)
+# What `cron list` may print after the last job (_warn_if_gateway_not_running).
+LIST_FOOTER_RE = re.compile(r"^ {2}⚠ +Scheduler is not ready")
+# Hermes adds this to a failed last run, after its error (_last_run_display).
+FAILURE_STREAK_RE = re.compile(r"\s+\(\d+ failures in a row\)$")
+# A job that isn't scheduled to run (the user paused it, or it is disabled):
+# its last run's failure is history, not something to see to now.
+UNSCHEDULED_STATES = {"paused", "disabled"}
+# A multi-line error's lines the card shows: its end, where a traceback says
+# what went wrong, each cut to OUTPUT_LINE_MAX characters.
+OUTPUT_LINES_SHOWN = 6
+OUTPUT_LINE_MAX = 300
+CRON_SESSION_ID_RE = re.compile(r"^cron_([0-9a-f]{8,16})_\d{8}_\d{6}$")
+# Hermes's scheduler admits each gateway-era run into its `local-<sha256>`
+# session as this principal, under request id `cron:<job id>:<execution id>`
+# (hermes_state_keys.py). The session id is a hash of that request, so its
+# admission row is the way back to the job, as for Hermes's own
+# cron_run_identity (hermes_state_portability.py).
+CRON_PRINCIPAL_ID = "cron-owner"
+CRON_REQUEST_PREFIX = "cron:"
+# A session's creation receipt, in state_meta under this prefix + its id.
+LOCAL_POLICY_PREFIX = "gateway.local_policy.v1:"
+# An open session older than this is an orphan (the gateway died mid-run and
+# never ended it), not a live run. Real runs take minutes.
+RUNNING_STALE_AFTER_S = 2 * 3600
+# `hermes cron list` takes ~1.7 s on a small server and the card polls every 20 s:
+# serve the cached list at once, however long Home sat unused, and refresh it
+# in the background. Only once refreshes fail does a list older than
+# CRON_LIST_MAX_STALE_S give way to the CLI's error. A list that old says
+# nothing about the runs any more: the card shows it without them until the
+# refreshed list is in (load_cron_jobs).
+CRON_LIST_FRESH_S = 10
+CRON_LIST_MAX_STALE_S = 120
+# What the CLI prints for "no time", e.g. the next run of a completed job.
+NO_TIME_VALUES = {"", "none", "-", "—", "never", "n/a"}
+# Last runs that need nothing from you, in Hermes's words (_last_run_display):
+# it went fine, or it did and its result is still on its way. Every other
+# status is a failure: "error: …", "blocked_config: skill … is not ready",
+# "ran, but the result was not delivered (…)", ...
+LAST_RUN_FINE = {"ok", "finished; delivery is still in progress"}
+# The `⚠` lines that need you now. Not "⚠ Last failure at … — recovered
+# since": Hermes keeps it for weeks after the job healed (while the failure
+# is current, the last run's status says so already).
+ATTENTION_WARNINGS = (
+    "⚠ The result was not delivered",
+    "⚠ Delivery UNVERIFIED",
+    "⚠ missed scheduled fire",
+)
+# The card's label for a status is this long at most (status_label), the rest
+# under it (status_rest).
+STATUS_LABEL_MAX = 64
+EVERY_RE = re.compile(r"^every\s+(\d+)\s*([smhd])", re.IGNORECASE)
+STEP_RE = re.compile(r"^\*/(\d+)$")
+UNIT_S = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+# An active job is overdue once its last run is older than two of its
+# intervals plus this grace, with no future run lined up.
+OVERDUE_GRACE_S = 10 * 60
+# The last cron action's outcome stays on the card this long, so an error
+# isn't wiped by the next poll.
+ACTION_NOTE_TTL_S = 5 * 60
+
+_last_action: dict | None = None
+
+
+def _time_value(value: str) -> str:
+    return "" if value.strip().lower() in NO_TIME_VALUES else value
+
+
+def _ends_error(lines: list[str], index: int) -> bool:
+    """Whether lines[index] ends a multi-line last-run error: a row of the
+    job, the next job, or a blank line with nothing of the error after it
+    (the blank line Hermes prints after each job). A blank line within the
+    error, e.g. in a script's output, keeps it going."""
+    line = lines[index]
+    if JOB_HEADER_RE.match(line) or JOB_ROW_RE.match(line):
+        return True
+    if line.strip():
+        return False
+    rest = next((later for later in lines[index + 1:] if later.strip()), None)
+    return rest is None or bool(JOB_HEADER_RE.match(rest) or JOB_ROW_RE.match(rest) or LIST_FOOTER_RE.match(rest))
+
+
+@swr_cache(CRON_LIST_FRESH_S, CRON_LIST_MAX_STALE_S)
+def get_cron_jobs() -> list[dict]:
+    # --all includes paused jobs (hidden by default), header shows [paused]
+    return parse_cron_list(run_hermes("cron", "list", "--all", timeout=15), time.time())
+
+
+def parse_cron_list(output: str, listed_at: float) -> list[dict]:
+    """The jobs `hermes cron list --all` printed (*output*), listed at
+    *listed_at*: the local agent's CLI just now, or a mirror agent's at its
+    last sync."""
+    jobs = []
+    current = None
+    error_lines = None  # a multi-line last-run error's lines, while they go on
+    lines = output.splitlines()
+    for index, line in enumerate(lines):
+        if error_lines is not None:
+            if not _ends_error(lines, index):
+                error_lines.append(line.rstrip())
+                continue
+            _end_error(current, error_lines)
+            error_lines = None
+        header = JOB_HEADER_RE.match(line)
+        if header:
+            current = {
+                "id": header.group(1),
+                "state": header.group(2),
+                "name": "",
+                "schedule": "",
+                "next_run": "",
+                "last_run": "",
+                "last_status": "",
+                # The lines a multi-line last-run error goes on with.
+                "last_output": [],
+                "needs_attention": False,
+                # Hermes printed `Overdue:` for the next run (is_overdue).
+                "hermes_overdue": False,
+                # The cache can serve the list long after the CLI made it.
+                "listed_at": listed_at,
+            }
+            jobs.append(current)
+            continue
+        if current is None:
+            continue
+        if "Delivery failed" in line:
+            current["needs_attention"] = True
+            current["last_status"] = "delivery failed"
+            continue
+        if line[:1].isspace() and line.strip().startswith(ATTENTION_WARNINGS):
+            current["needs_attention"] = True
+            continue
+        field = FIELD_RE.match(line)
+        if not field:
+            continue
+        key, value = field.group(1).strip().lower(), field.group(2).strip()
+        if key == "name":
+            current["name"] = value
+        elif key == "schedule":
+            current["schedule"] = value
+        elif key == "next run":
+            current["next_run"] = _time_value(value)
+        elif key == "overdue":
+            # The stamp, then Hermes's "(1h 10m ago — the job has not fired; …)".
+            current["next_run"] = _time_value(value.split(None, 1)[0])
+            current["hermes_overdue"] = True
+        elif key == "last run":
+            parts = value.split(None, 1)
+            current["last_run"] = _time_value(parts[0])
+            status = parts[1].strip() if len(parts) > 1 else "ok"
+            current["last_status"] = status
+            if status not in LAST_RUN_FINE:
+                current["needs_attention"] = True
+                error_lines = []
+    if error_lines is not None:
+        _end_error(current, error_lines)
+    for job in jobs:
+        if job["state"] in UNSCHEDULED_STATES:
+            job["needs_attention"] = False
+    return jobs
+
+
+def _end_error(job: dict, lines: list[str]) -> None:
+    """A multi-line last-run error's lines below its first, without the
+    blank lines around them. The failure streak Hermes adds at the very end
+    goes back on the status line."""
+    while lines and not lines[-1].strip():
+        lines.pop()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and (streak := FAILURE_STREAK_RE.search(lines[-1])):
+        job["last_status"] += streak.group(0)
+        lines[-1] = lines[-1][:streak.start()]
+    job["last_output"] = lines
+
+
+def status_label(status: str) -> str:
+    """A last-run status short enough for the card: its first sentence (not
+    the fix Hermes suggests after it), cut at a word boundary, and never
+    inside a parenthesis ("ran, but the result was not delivered (D" read as
+    nothing)."""
+    text = " ".join(status.split())
+    depth = 0
+    for index, char in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if char == "." and depth <= 0 and text[index + 1:index + 2] == " ":
+            text = text[:index]
+            break
+    if len(text) <= STATUS_LABEL_MAX:
+        return text
+    cut = text[:STATUS_LABEL_MAX]
+    if text[STATUS_LABEL_MAX] != " " and " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    if cut.count("(") > cut.count(")"):
+        cut = cut[:cut.rindex("(")] or cut
+    return cut.rstrip(" ,.;:—–-(") + "…"
+
+
+def status_rest(status: str, label: str) -> str:
+    """What a status's label (status_label) leaves out: the fix Hermes
+    suggests after its first sentence ("Check the target with `hermes cron
+    status` ..."), or the end of a sentence cut short ("(2 failures in a
+    row)"). The card shows it under the label: in a hover title it was out
+    of reach on touch and from the keyboard."""
+    text = " ".join(status.split())
+    head = label.removesuffix("…")
+    return text[len(head):].lstrip(" .") if text.startswith(head) else ""
+
+
+def schedule_interval_s(schedule: str) -> int | None:
+    """The longest gap a schedule allows between runs, roughly: "every 5m"
+    is 300; a cron expression gets the period of its coarsest fixed field
+    (weekly for a day of the week, daily for an hour, ...). None when the
+    schedule isn't recognised."""
+    every = EVERY_RE.match(schedule.strip())
+    if every:
+        return int(every.group(1)) * UNIT_S[every.group(2).lower()]
+    fields = schedule.split()
+    if len(fields) != 5:
+        return None
+    minute, hour, day, month, weekday = fields
+    if month != "*":
+        return 366 * 86400
+    if day != "*":
+        return 31 * 86400
+    if weekday != "*":
+        return 7 * 86400
+    if hour != "*":
+        step = STEP_RE.match(hour)
+        return int(step.group(1)) * 3600 if step else 86400
+    if minute != "*":
+        step = STEP_RE.match(minute)
+        return int(step.group(1)) * 60 if step else 3600
+    return 60
+
+
+def _timestamp(value: str) -> float | None:
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def is_overdue(job: dict, now: float) -> bool:
+    """An active job Hermes says is overdue, or whose last run is far older
+    than its schedule allows.
+
+    A future next run means the scheduler has the job lined up (e.g. one
+    resumed after a long pause), so that isn't overdue. A job that never ran
+    (a new one) is overdue once its first run is past the grace: the
+    scheduler moves the next run on as it starts one."""
+    if job["state"] != "active":
+        return False
+    if job.get("hermes_overdue"):
+        return True
+    next_run = _timestamp(job["next_run"])
+    if next_run is not None and next_run > now:
+        return False
+    last_run = _timestamp(job["last_run"])
+    if last_run is None:
+        return next_run is not None and now - next_run > OVERDUE_GRACE_S
+    interval = schedule_interval_s(job["schedule"])
+    if interval is None:
+        return False
+    return now - last_run > 2 * interval + OVERDUE_GRACE_S
+
+
+def load_cron_jobs() -> tuple[list[dict], str | None]:
+    """Jobs for the Tasks card, or ([], message) when the hermes CLI fails —
+    the card then shows the error instead of the whole section 500ing.
+
+    A list older than CRON_LIST_MAX_STALE_S (Home sat unused, so the cache
+    serves the old list while it refreshes in the background) is `outdated`:
+    by now its next runs are past and its last runs not the last, so the card
+    leaves them out and flags nothing overdue until the refreshed list is in.
+    A job without a listing time counts as listed now."""
+    agent = current_agent()
+    if agent.is_mirror:
+        return mirror_cron_jobs(agent), None
+    try:
+        jobs = get_cron_jobs()
+    except RuntimeError as e:
+        return [], str(e)[:200]
+    now = time.time()
+    return [_job_as_of(job, now) for job in jobs], None
+
+
+def mirror_cron_jobs(agent: Agent) -> list[dict]:
+    """A mirror agent's jobs, from what its own `hermes cron list --all`
+    printed at the last sync (the copy's cron_list.txt): none when nothing
+    was copied. To look at: `read_only`, so the card gives them no buttons.
+
+    They are as of that sync, however long ago: never "outdated" (which
+    would have the card ask again every 2 s for a list only a sync brings),
+    and overdue only if they were when the list was made, not for the time a
+    sleeping laptop has been away since."""
+    from app.services import agent_sync
+
+    try:
+        output = (agent.home / "cron_list.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    status = agent_sync.sync_status(agent)
+    listed_at = status.get("collected_at") or status.get("synced_at") or time.time()
+    jobs = []
+    for job in parse_cron_list(output, listed_at):
+        shown = _job_as_of(job, listed_at)
+        jobs.append({**shown, "outdated": False, "read_only": True, "agent_tag": agent.tag})
+    return jobs
+
+
+def output_shown(lines: list[str]) -> list[str]:
+    """The lines of a multi-line error the card shows (OUTPUT_LINES_SHOWN of
+    its end, "…" for the ones before), each cut to OUTPUT_LINE_MAX."""
+    shown = ["…"] if len(lines) > OUTPUT_LINES_SHOWN else []
+    for line in lines[-OUTPUT_LINES_SHOWN:]:
+        shown.append(line if len(line) <= OUTPUT_LINE_MAX else line[:OUTPUT_LINE_MAX - 1] + "…")
+    return shown
+
+
+def load_current_cron_jobs() -> tuple[list[dict], str | None]:
+    """load_cron_jobs from a list the CLI makes now (~2 s on a small server): for
+    a reader that can't make do with an outdated one. The list it makes is
+    the cached one from then on."""
+    get_cron_jobs.cache_clear()
+    return load_cron_jobs()
+
+
+def _job_as_of(job: dict, now: float) -> dict:
+    status = job.get("last_status") or ""
+    label = status_label(status)
+    job = {**job, "status_label": label, "status_rest": status_rest(status, label),
+           "output_shown": output_shown(job.get("last_output") or [])}
+    if now - job.get("listed_at", now) > CRON_LIST_MAX_STALE_S:
+        return {**job, "outdated": True, "overdue": False}
+    return {**job, "outdated": False, "overdue": is_overdue(job, now)}
+
+
+def record_cron_action(message: str, ok: bool, job_id: str = "", action: str = "") -> None:
+    """Remember an action's outcome for the card's note. The job and action
+    let the card tell when the note stands in for a removed job's button."""
+    global _last_action
+    _last_action = {"message": message, "ok": ok, "job_id": job_id, "action": action, "at": time.time()}
+
+
+def recent_cron_action() -> dict | None:
+    """The last cron action's outcome while it is under ACTION_NOTE_TTL_S
+    old, with its age, or None."""
+    note = _last_action
+    if note is None:
+        return None
+    age = time.time() - note["at"]
+    if age > ACTION_NOTE_TTL_S:
+        return None
+    return {**note, "age_s": int(age)}
+
+
+def cron_run_sql(alias: str = "sessions") -> str:
+    """Select-list columns cron_request_id and cron_policy_job, the admission
+    cron_run_job reads a cron session's job from: NULL for other sessions,
+    and on a state.db from before session_admissions."""
+    if not {"seq", "request_id", "principal_id", "target_session_id"} <= state_db_columns("session_admissions"):
+        return "NULL AS cron_request_id, NULL AS cron_policy_job"
+    request = (
+        f"(SELECT request_id FROM session_admissions WHERE principal_id = '{CRON_PRINCIPAL_ID}'"
+        f" AND target_session_id = {alias}.id ORDER BY seq LIMIT 1)"
+    )
+    # The job the creation receipt's policy names, for a request id with more
+    # than one ":" (Hermes's _CRON_POLICY_JOB_SQL). json_extract raises on
+    # text that isn't JSON, hence json_valid first.
+    policy = "NULL"
+    if {"key", "value"} <= state_db_columns("state_meta"):
+        policy = (
+            "(SELECT CASE WHEN json_valid(r) THEN json_extract(r, '$.cron_job.id') END FROM"
+            " (SELECT CASE WHEN json_valid(value) THEN json_extract(value, '$.policy.request_json') END AS r"
+            f" FROM state_meta WHERE key = '{LOCAL_POLICY_PREFIX}' || {alias}.id))"
+        )
+    return (
+        f"CASE WHEN {alias}.source = 'cron' THEN {request} END AS cron_request_id, "
+        f"CASE WHEN {alias}.source = 'cron' THEN {policy} END AS cron_policy_job"
+    )
+
+
+def cron_run_job(request_id: str | None, policy_job: str | None = None) -> str:
+    """The job id in a cron run's admission request id, or "" (Hermes's
+    cron_run_from_request). An execution id never holds ":", so one ":"
+    after the prefix splits job from execution; with more, only the job the
+    run's creation receipt names (`policy_job`) can claim it."""
+    if not isinstance(request_id, str) or not request_id.startswith(CRON_REQUEST_PREFIX):
+        return ""
+    rest = request_id[len(CRON_REQUEST_PREFIX):]
+    if rest.count(":") == 1:
+        job_id, _, execution_id = rest.partition(":")
+        if job_id and execution_id:
+            return job_id
+    if isinstance(policy_job, str) and policy_job and rest.startswith(f"{policy_job}:") \
+            and len(rest) > len(policy_job) + 1:
+        return policy_job
+    return ""
+
+
+def mirror_tasks_card_context(agent: Agent) -> dict:
+    """The Tasks card of a mirror agent's own page: its jobs as of the last
+    sync, to look at. No Running section: a run in progress when the copy
+    was made says nothing about now."""
+    return {
+        "jobs": mirror_cron_jobs(agent), "jobs_error": None, "refreshing": False,
+        "running": [], "running_error": None, "last_action": None, "mirror_card": agent.label,
+    }
+
+
+def tasks_card_context() -> dict:
+    """What partials/tasks.html renders, for the poll and the cron actions.
+    With mirror agents set up (app/agents.py) their jobs follow the local
+    agent's, each row tagged with its agent; what runs, and what is being
+    refreshed, stays the local agent's."""
+    from app import agents
+
+    jobs, jobs_error = load_cron_jobs()
+    running, running_error = load_running_tasks()
+    mirrors = agents.mirror_agents()
+    if mirrors:
+        tag = agents.local_agent().tag
+        # New rows: the listed ones are the cache's own.
+        jobs = [{**job, "agent_tag": tag} for job in jobs]
+        running = [{**task, "agent_tag": tag} for task in running]
+        for agent in mirrors:
+            jobs += mirror_cron_jobs(agent)
+    return {
+        "jobs": jobs,
+        "jobs_error": jobs_error,
+        # An outdated list is being refreshed: the card asks again shortly.
+        # (A mirror's rows are never outdated: mirror_cron_jobs.)
+        "refreshing": any(job["outdated"] for job in jobs),
+        "running": running,
+        "running_error": running_error,
+        "last_action": recent_cron_action(),
+    }
+
+
+def load_running_tasks() -> tuple[list[dict], str | None]:
+    """Running tasks for the Tasks card, or ([], message) when state.db exists
+    but can't be read: no permission (on the file or a directory above it), a
+    corrupt file, or a lock that outlasts query_state_db's retries. The cron
+    table comes from the CLI, so it still renders with its buttons; only the
+    Running section shows the error."""
+    try:
+        return get_running_tasks(), None
+    except sqlite3.Error as e:
+        logger.warning("Couldn't read running cron sessions from state.db: %s: %s", type(e).__name__, e)
+        return [], str(e)[:200]
+
+
+def get_running_tasks() -> list[dict]:
+    """Cron runs in progress, newest first, named after their job.
+
+    No-agent script jobs open no session, so they never show here. A
+    subagent of a run keeps the run's 'cron' source, but is part of that run,
+    not one of its own. Not
+    cached: one small query, and the elapsed time must be current. A missing
+    state.db means nothing is running; one that can't be read raises
+    sqlite3.Error (load_running_tasks turns that into a card note).
+    """
+    now = time.time()
+    try:
+        rows = query_state_db(
+            f"""
+            SELECT id, started_at, {cron_run_sql()} FROM sessions
+            WHERE source = 'cron' AND ended_at IS NULL AND started_at >= ?
+              AND NOT {delegated_session_sql()}
+            ORDER BY started_at DESC
+            """,
+            (now - RUNNING_STALE_AFTER_S,),
+        )
+    except StateDbUnavailable:
+        return []
+    if not rows:
+        return []
+    names = {job["id"]: job["name"] for job in load_cron_jobs()[0]}
+    running = []
+    for row in rows:
+        match = CRON_SESSION_ID_RE.match(row["id"])
+        job_id = match.group(1) if match else cron_run_job(row["cron_request_id"], row["cron_policy_job"])
+        running.append({
+            "id": row["id"],
+            "job_id": job_id,
+            "name": names.get(job_id) or (f"Cron job {job_id}" if job_id else "Cron job"),
+            "elapsed_s": max(0, int(now - row["started_at"])),
+            "status": "running",
+        })
+    return running

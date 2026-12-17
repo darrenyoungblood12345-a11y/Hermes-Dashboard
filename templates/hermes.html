@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+{% block content %}
+{# The page's heading, for a screen reader's heading list; the nav shows where you are. #}
+<h1 class="sr-only">Hermes</h1>
+{# On a wide screen the agent switch and Connections share one line
+   (.hermes-top, app.css); otherwise they stack as they always did. #}
+<div class="hermes-top">
+{% include "partials/agent_bar.html" %}
+<section id="sec-connections" hx-get="/partials/connections" hx-trigger="load, every 60s" hx-sync="this:abort" class="skeleton"></section>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Hermes Chat</h2>
+  {# Always rendered so session loads / "+ New chat" can hide it (out-of-band swap target). #}
+  <div id="chat-project-badge" class="badge badge-muted" style="margin-bottom: 10px;"{% if not active_project %} hidden{% endif %}>
+    {% if active_project %}Project context loaded: {{ active_project.name }}{% endif %}
+  </div>
+  <div class="chat chat-live">
+    {# Past sessions: #chat-sessions alone asks for the list, which also fills the
+       phone's list (out-of-band), so a refresh is one request. A search box in each
+       (chat.js keeps them equal) asks for the chats it finds; a refresh asks again
+       for the same search and as many chats as "Show older chats" brought in
+       (#chat-sessions-limit, set by each answer). hx-sync: the newest ask wins.
+       hx-disinherit: the rows' own loads take none of this (a row's GET took the
+       search and count along, and its hx-sync slot). #}
+    <div class="chat-side">
+      <input type="search" id="chat-sessions-q" class="chat-sessions-search" name="q"
+             placeholder="Search chats…" aria-label="Search past chats" autocomplete="off" data-sessions-q
+             hx-get="/partials/chat/sessions" hx-trigger="input changed delay:300ms, search"
+             hx-target="#chat-sessions" hx-swap="innerHTML" hx-sync="#chat-sessions:queue last">
+      <div id="chat-sessions" role="group" aria-label="Past chats. Arrow keys move between them." hx-get="/partials/chat/sessions"
+           hx-trigger="load, chat-session-updated from:body" hx-include="#chat-sessions-q, #chat-sessions-limit"
+           hx-sync="this:queue last" hx-disinherit="*"></div>
+      <input type="hidden" id="chat-sessions-limit" name="limit" value="30">
+      <span hidden id="chat-sessions-rendered"></span>
+    </div>
+    <div class="chat-main">
+      <details class="chat-mobile-sessions mini-card">
+        <summary>
+          Past sessions
+          <span class="muted">Tap to open older chats</span>
+        </summary>
+        <input type="search" id="chat-sessions-q-mobile" class="chat-sessions-search" name="q"
+               placeholder="Search chats…" aria-label="Search past chats" autocomplete="off" data-sessions-q
+               hx-get="/partials/chat/sessions" hx-trigger="input changed delay:300ms, search"
+               hx-target="#chat-sessions" hx-swap="innerHTML" hx-sync="#chat-sessions:queue last">
+        <div id="chat-sessions-mobile" class="chat-mobile-sessions-list" role="group" aria-label="Past chats. Arrow keys move between them."></div>
+      </details>
+      <div class="msgs" id="chat-msgs"></div>
+      {# Shown while #chat-msgs is empty (app.css #chat-msgs:empty + .chat-empty):
+         a new chat. A sibling, not a child: chat.js takes an empty #chat-msgs
+         for a chat with nothing in it. A starter fills the message box and
+         sends nothing (chat.js). #}
+      <div class="chat-empty" id="chat-empty">
+        <h3 class="chat-empty-title">New chat with Hermes</h3>
+        <p>Type a message below, or pick a past chat from the list. Type <kbd>/</kbd> for commands.</p>
+        <div class="chat-empty-starters">
+          <button type="button" class="btn" data-chat-starter>What ran overnight?</button>
+          <button type="button" class="btn" data-chat-starter>Free some disk space on {{ local_agent_place }}</button>
+          <button type="button" class="btn" data-chat-starter>Plan a new project</button>
+        </div>
+      </div>
+      <button type="button" id="chat-new-response" class="new-response-indicator" hidden>
+        New Hermes response ↓
+      </button>
+      {# What the chat's run is doing right now, whichever part of the chat is
+         in view (chat.js updateWorkingStrip). A press shows the run panel. #}
+      <button type="button" id="chat-working" class="chat-working" hidden>
+        <span class="chat-working-dot" aria-hidden="true">●</span>
+        <span class="chat-working-label" data-working-label>Hermes is working</span>
+        <span class="chat-working-activity" data-working-activity></span>
+        <span class="chat-working-elapsed" data-working-elapsed></span>
+      </button>
+      {# A long ?prefill= ("Ask Hermes to fix") in full, which the one-line box
+         can't show (chat.js showPrefillPreview). It scrolls in place: a
+         Tab stop, so it scrolls from the keyboard too. #}
+      <div id="chat-prefill" class="chat-prefill" role="region" aria-labelledby="chat-prefill-label" tabindex="0" hidden>
+        <div id="chat-prefill-label" class="chat-prefill-label">Not sent yet — the whole message</div>
+        <div class="chat-prefill-text" data-prefill-text></div>
+      </div>
+      {# The files going with the next message (chat_files.js): a chip each, uploading
+         or in. Outside the form: a row of chips inside it would push the box down
+         from Send, which stays level with it. #}
+      <div id="chat-files-tray" class="chat-files-tray" aria-live="polite" aria-label="Files to send" hidden></div>
+      {# sr-only, not hidden: iOS Safari opens no picker for a hidden file input. #}
+      <input type="file" id="chat-file-input" class="sr-only" multiple tabindex="-1" aria-hidden="true">
+      {# hx-sync is inherited and "this" means the closest element carrying it, so without
+         hx-disinherit the #chat-effort GET and its select's POST held this form's drop slot:
+         a send made meanwhile (e.g. ?autosend=1 during page load) was silently dropped.
+         chat.js clears the box once a send is in, and only of that send's own text.
+         data-autosend: this page's ?prefill= is a link the dashboard made to send at
+         once (app/services/autosend.py); chat.js autosends only then. #}
+      <form class="chat-input" hx-post="/chat/send" hx-target="#chat-msgs" hx-swap="beforeend"
+            hx-sync="this:drop" hx-disinherit="hx-sync"{% if autosend %} data-autosend="1"{% endif %}>
+        <input type="hidden" id="chat-session-id" name="session_id" value="">
+        {# The project the chat is about, by slug: /chat/send builds its context
+           from the saved project on every send, so a task ticked or edited on
+           this page since it loaded reaches Hermes as it is now. #}
+        <input type="hidden" id="chat-project-context" name="project" value="{{ active_project.slug if active_project else '' }}">
+        <input type="hidden" id="chat-daily-action" name="daily_action" value="{{ daily_action }}">
+        <div class="chat-command-wrap">
+          {# tabindex=-1: focus stays in the input and the arrow keys move through
+             the rows (aria-activedescendant). A list long enough to scroll was
+             otherwise a Tab stop of its own, so Shift+Tab from the input landed
+             on it and left the menu open. A press on the list (its padding
+             included) doesn't focus it either: chat.js cancels its mousedown. #}
+          <div id="chat-command-menu" class="chat-command-menu" role="listbox" aria-label="Slash command suggestions" tabindex="-1" hidden></div>
+          <script id="chat-command-catalog" type="application/json"{% if slash_commands_stale %} data-stale{% endif %}>{{ slash_commands | tojson }}</script>
+          {# A combobox: aria-expanded and aria-activedescendant aren't supported on a
+             plain textbox, which was also named only by its placeholder.
+             A textarea, so a long message wraps onto new lines and the box
+             grows with it (chat.js fitChatInput), as in Discord: Enter sends,
+             Shift+Enter starts a new line; on a phone, return is a new line
+             and Send sends (chat.js enterSends). #}
+          <textarea name="text" rows="1" placeholder="message hermes…" autocomplete="off" required
+                    role="combobox" aria-label="Message Hermes" aria-autocomplete="list"
+                    aria-controls="chat-command-menu" aria-expanded="false" aria-multiline="true"></textarea>
+          <div id="chat-command-status" class="chat-command-status" aria-live="polite" hidden></div>
+          {# A message a send could not deliver whose text the box no longer
+             holds (chat.js showUnsentNote): kept here, apart from the slash
+             status, until it is put back in the box or dismissed. #}
+          <div id="chat-unsent" class="chat-unsent" aria-live="polite" hidden></div>
+        </div>
+        {# A div: the effort partial's error is a block (message) badge. #}
+        <div id="chat-effort" hx-get="/partials/chat/effort" hx-trigger="load"
+             hx-target="this" hx-swap="innerHTML"></div>
+        {# type=button: it opens the file picker, never sends. Any file, any size. #}
+        <button id="chat-attach-btn" class="btn chat-attach-btn" type="button" title="Attach files to your next message">Attach</button>
+        <button id="chat-send-btn" class="btn btn-primary" type="submit">Send</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+{# Below the chat, which is what this page is for. The Memory card here shows
+   its two gauges only (#sec-memory-gauge .memory-recent, app.css): the
+   entries are in the full Memory card further down. #}
+<div class="row">
+  <section id="sec-version" hx-get="/partials/version" hx-trigger="load" class="skeleton"></section>
+  <section id="sec-model" hx-get="/partials/model" hx-trigger="load" class="skeleton"></section>
+  <section id="sec-memory-gauge" hx-get="/partials/memory?scope=condensed" hx-trigger="load" class="skeleton"></section>
+</div>
+
+<section id="sec-stats" hx-get="/partials/stats" hx-trigger="load, every 30s" class="skeleton"></section>
+{# The <details> stays outside the swap target so polling keeps it open or closed. #}
+<details class="card chat-jobs-card">
+  <summary class="card-title"><h2>Running jobs &amp; diagnostics</h2> <span id="chat-jobs-summary" class="chat-jobs-summary"></span></summary>
+  <div id="sec-chat-jobs" hx-get="/partials/chat/jobs" hx-trigger="load, every 15s, chat-session-updated from:body, chat-jobs-updated from:body"></div>
+</details>
+{# Projects, Memory and Skills fold under their titles, as Running jobs does:
+   the chat is what this page is for, and these three ran 1,300px under it.
+   Each <details> stays outside its section's swap target, so an action that
+   re-renders the section leaves it open; fold.js keeps it as it was left
+   between visits and writes the line beside the title (the section's
+   data-fold-summary-text). "Plan with Hermes" opens Projects itself: its
+   New project dialog is inside. #}
+<details class="card fold-card" data-fold="projects"{{ " open" if plan_project }}>
+  <summary class="card-title"><h2>Projects</h2> <span class="chat-jobs-summary" data-fold-summary></span></summary>
+  <section id="sec-projects-full" hx-get="/partials/projects?scope=full{{ '&new_project=plan' if plan_project }}" hx-trigger="load" class="skeleton"></section>
+</details>
+{# settle:0ms readies the store toggle as the card first swaps in, as its own
+   swaps do; htmx's default 20 ms settle left it deaf to a click in that time. #}
+<details class="card fold-card" data-fold="memory">
+  <summary class="card-title"><h2>Memory</h2> <span class="chat-jobs-summary" data-fold-summary></span></summary>
+  <section id="sec-memory-full" hx-get="/partials/memory?scope=full&store=memory" hx-trigger="load"
+           hx-swap="innerHTML settle:0ms" class="skeleton"></section>
+</details>
+<details class="card fold-card" data-fold="skills">
+  <summary class="card-title"><h2>Skills</h2> <span class="chat-jobs-summary" data-fold-summary></span></summary>
+  <section id="sec-skills-full" hx-get="/partials/skills?mode=full" hx-trigger="load" class="skeleton"></section>
+</details>
+
+{% if hermes_web_ui_url %}<a href="{{ hermes_web_ui_url }}" target="_blank" rel="noopener" class="webui-link-button">Open Hermes Web UI →</a>{% endif %}
+{% endblock %}

@@ -1,0 +1,31 @@
+{# One task section ("Hermes will:" / "You will:") of an expanded project card or
+   a project modal: its tasks (partials/project_task.html) and an input that
+   adds one (actions.py project_task_add). The input shows even when the file
+   has no such section: the first add creates it (projects.add_task). The
+   including container sets hx-sync, hx-vals (view/scope) and hx-target (the
+   whole card or modal). An add re-renders the whole card or modal
+   (data-rerenders), so until the new one is in, every other control in the
+   <fieldset> around them is disabled (no click can queue behind it and be lost
+   with the old card). The input stays enabled, so it keeps focus: by its id,
+   htmx keeps focus in it across the swap. It gives up its text as the add
+   goes out (data-adds), so what is typed after Enter starts the next task and
+   is carried into the new card's input, and Enter pressed again meanwhile
+   adds that text next, from the new card (static/js/project-card.js). A
+   refused add comes back in the input (`refused_text`, actions.py), to be
+   fixed and sent again. `focus_add` names the section, so its input also
+   takes focus after Add was clicked (htmx focuses [autofocus] once the swap
+   settles), and after removing the section's last task. Add is named after
+   its section. #}
+<div>
+  <div class="muted" style="margin-bottom: 6px;">{{ heading }}</div>
+  {% for t in tasks %}
+  {% with index = loop.index0, task = t %}{% include "partials/project_task.html" %}{% endwith %}
+  {% else %}<div class="muted">—</div>{% endfor %}
+  <form class="project-task-add" hx-post="/actions/projects/{{ project.slug }}/tasks/add"
+        hx-vals='{"section": "{{ section }}"}' data-rerenders data-adds>
+    <input type="text" name="text" id="task-add-{{ project.slug }}-{{ section }}" placeholder="Add a task…"
+           {%- if focus_add == section and refused_text %} value="{{ refused_text }}"{% endif %}
+           required maxlength="200" aria-label="Add a task: {{ heading }}"{{ " autofocus" if focus_add == section }}>
+    <button class="btn project-task-btn" type="submit" aria-label="Add task to {{ heading }}">Add</button>
+  </form>
+</div>

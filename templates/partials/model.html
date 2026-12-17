@@ -1,0 +1,100 @@
+{# The Add Model modal: see static/js/modal.js. A refused id shows its reason in
+   the form's .form-error (actions.py _form_error), so the modal stays open with
+   what was typed; a saved one re-renders the card, with focus back on
+   "+ Add Model". The select's id lets htmx put focus back on it after its
+   save re-renders the card.
+   Options name only the model, so the selected one fits the closed select at
+   every width; a model's session count and last use are its option's title,
+   and the current model's are shown under its provider. A current model the
+   list doesn't offer has a group of its own: a " (current)" suffix on its
+   label was cut off in the closed select.
+   While a save from the select or from "+ Add Model" is in flight, app.css
+   shows "saving…" in place of "saved" and fades the name of the model it
+   replaces. #}
+{% macro usage(m) %}{{ m.sessions }} {{ m.sessions | plural("session") }}, last used {{ m.last_used }}{% endmacro %}
+<div class="card" x-data="modal()">
+  {# The IDs /model offers, current one marked: chat.js swaps them into the
+     chat menu's catalog, which was rendered with the page, each time this card
+     renders (a /model reply, the select, "+ Add Model"). #}
+  {# Not for a mirror agent (read_only): the menu is the local agent's chat's. #}
+  {% if not read_only %}<script type="application/json" class="model-command-choices">{{ model_command_choices(info) | tojson }}</script>{% endif %}
+  <h2 class="card-title">Model</h2>
+  {% if action_error %}
+  <div class="badge badge-red" style="margin-bottom: 8px;">{{ action_error }}</div>
+  {% endif %}
+  <div class="big-number model-current" style="font-size: 1.1rem; word-break: break-all;">{{ info.current.display_name }}</div>
+  <div class="muted">{{ [info.current.provider_display, info.current.default, info.current.api_mode] | select | join(" · ") }}
+    {% if saved %}<span class="badge badge-muted setting-saved">saved</span>{% endif %}
+    <span class="badge badge-muted setting-saving" hidden>saving…</span>
+  </div>
+  {% if info.current_usage %}<div class="muted">{{ usage(info.current_usage) }}</div>{% endif %}
+  {% if info.current_mismatch %}
+  <div class="badge badge-red" style="margin-top: 8px;">This model doesn't match the configured provider: {{ info.current_mismatch }} Run "hermes model" in the Hermes CLI to fix it.</div>
+  {% endif %}
+  {# The model is changed where its agent runs: a mirror's is shown, no more. #}
+  {% if not read_only %}
+  <select id="model-select" name="model" title="Sets the global default model (model.default in config.yaml) used by new chats, Discord, cron jobs and the CLI. Only models for the configured provider can be chosen; to change provider, run hermes model in the Hermes CLI."
+          hx-post="/actions/model/switch" hx-trigger="change" hx-target="#sec-model" hx-swap="innerHTML"
+          hx-confirm="Set the global default model to {value}? This also changes the model for Discord, cron jobs and the CLI."
+          style="margin-top: 10px;">
+    {% if info.current.default not in info.available | map(attribute="id") | list %}
+    <optgroup label="Current model">
+      <option value="{{ info.current.default }}" selected>{{ info.current.display_name }}{% if info.current.display_name != info.current.default %} · {{ info.current.default }}{% endif %}</option>
+    </optgroup>
+    {% endif %}
+    {% if info.available %}
+    <optgroup label="{{ info.current.provider_display or 'Recent models' }}">
+      {% for m in info.available %}
+      <option value="{{ m.id }}" title="{{ usage(m) }}" {{ "selected" if m.id == info.current.default }}>{{ m.display_name }}{% if m.display_name != m.id %} · {{ m.id }}{% endif %}</option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
+    {% set other_models = info.other_providers | rejectattr("id", "equalto", info.current.default) | list %}
+    {% if other_models %}
+    <optgroup label="Other providers (switch with hermes model in the CLI)">
+      {# Labelled with why the model doesn't fit the configured provider, not
+         with the providers it ran on: those can include the configured one. #}
+      {% for m in other_models %}
+      <option value="{{ m.id }}" title="{{ usage(m) }}" disabled>{{ m.display_name }}{% if m.display_name != m.id %} · {{ m.id }}{% endif %} · {{ m.mismatch }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
+  </select>
+  <button class="btn" style="margin-top: 8px;" @click="show($el)"{{ " autofocus" if focus_add_model }}>+ Add Model</button>
+  <div x-show="open" x-cloak class="modal-backdrop" @click.self="close()"
+       @keydown.escape="close()" @keydown.tab="trap($event)">
+    <div class="modal" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="add-model-title"
+         tabindex="-1" style="max-width: 480px; outline: none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
+        <h2 class="card-title" id="add-model-title" style="margin-bottom: 0;">Add model</h2>
+        <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+      </div>
+      <p class="muted">Enter a model id for the configured provider{% if info.current.provider %},
+      {{ info.current.provider_display }}{% endif %} (for example <code>gpt-5.5</code> for
+      OpenAI Codex / ChatGPT, or <code>vendor/model</code> for OpenRouter). It becomes the
+      global default for new chats, Discord, cron jobs and the CLI. To use another provider,
+      run <code>hermes model</code> in the Hermes CLI: it sets the provider, base URL and
+      API mode together.</p>
+      {# While its save is in flight the form is aria-busy and looks busy like the
+         select (app.css), and another click or Enter is dropped (it queued a
+         second save). The id may come with spaces around it, as pasted: the
+         server strips them, so the pattern allows them. Typing clears an
+         error about the id sent before. #}
+      <form hx-post="/actions/model/switch" hx-target="#sec-model" hx-swap="innerHTML" hx-sync="this:drop"
+            hx-on::before-send="this.setAttribute('aria-busy', 'true')"
+            hx-on::after-request="this.removeAttribute('aria-busy')"
+            @input="$el.querySelector('.form-error').replaceChildren()">
+        <input type="hidden" name="view" value="dialog">
+        <input type="text" name="model" placeholder="model-id" aria-label="Model id" required data-modal-focus
+               pattern="\s*[A-Za-z0-9][\w.\-\/:]{1,119}\s*" title="2–120 characters: ASCII letters, digits and . - / : _ — must start with a letter or digit" style="margin-bottom: 10px;">
+        <div class="form-error" role="alert"></div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end; align-items: center;">
+          <span class="badge badge-muted setting-saving" hidden>saving…</span>
+          <button class="btn" type="button" @click="close()">Cancel</button>
+          <button class="btn btn-primary" type="submit">Set as default</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{% endif %}
+</div>

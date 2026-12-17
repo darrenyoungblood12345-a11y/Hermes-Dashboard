@@ -1,0 +1,19 @@
+{# /projects. Quick create and Delete project add or take out one card, and a
+   card whose project was deleted elsewhere takes only itself out
+   (partials_projects.render_project_created, render_project_removed,
+   render_project_gone): the other cards stay as they are, open or not, with
+   what was typed in them. Each card names its project (data-project), so a
+   created one goes in before the first card shown that sorts after it, or
+   else at the end (#projects-grid-end). #}
+{% include "partials/projects_page_head.html" %}
+{% include "partials/projects_page_status.html" %}
+<div class="grid-wide projects-grid" id="projects-grid">
+  {% for p in projects %}
+  {% if p.unreadable %}
+  {% include "partials/project_card_unreadable.html" %}
+  {% else %}
+  {% with project = p, expanded = false %}{% include "partials/project_card_inline.html" %}{% endwith %}
+  {% endif %}
+  {% endfor %}
+  <span id="projects-grid-end" hidden></span>
+</div>

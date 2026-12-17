@@ -1,0 +1,140 @@
+{% from "components/macros.html" import progress_bar %}
+{% import "partials/economics_macros.html" as m %}
+{# One pool source's mining card (partials_economics.mining): its hashrate,
+   what it earns, the chart, its devices, and what the pool holds and has
+   paid. `card` is the card's own view; `chart`, `chart_id`, `mining_url`
+   and `mining_target` are for partials/economics_chart.html.
+   Without the wallet's stats (card.no_stats; card.snapshot is None) the
+   card keeps the chart and the estimate and says the devices, pending and
+   paid can't be shown; it is unavailable only when nothing came back.
+   The 60 s poll lives here, not on the section, so it asks again for the
+   range and the device this card was asked for (card.self_url, in the one
+   form partials_economics.mining_href writes); it is also the card's answer
+   to economics-changed, so a renamed source shows its name at once. A
+   failure renders this card too, with Retry, so the poll outlasts it. Polls
+   drop one another on the section's sync slot.
+   The device picked last wins: chat.js remembers the last data-pick button
+   on the section, which outlives the swap, and drops an answer for any
+   other address (an earlier pick, or a poll for what was shown before).
+   Picks don't abort each other, which htmx logs as console errors.
+   settle:0ms readies the new buttons as they swap in, and their stable ids
+   let htmx hand focus back to the one clicked. #}
+{% if card.gone %}
+<div class="card econ-mining">
+  <h2 class="card-title">Pool mining · MoneroOcean</h2>
+  <div class="muted">This pool source was removed from the ledger. Reload the page to take its card away.</div>
+</div>
+{% else %}
+<div hidden hx-get="{{ card.self_url }}" hx-trigger="every 60s, economics-changed from:body"
+     hx-target="{{ mining_target }}" hx-swap="innerHTML settle:0ms" hx-sync="{{ mining_target }}:drop" data-pick-shown></div>
+{% set source = card.source %}
+<div class="card econ-mining">
+  <h2 class="card-title">Pool mining · MoneroOcean{% if source and source.name and source.name != card.default_name %} · {{ source.name }}{% endif %}</h2>
+  {% if card.error or card.unavailable %}
+  <div role="alert">
+    {% if card.error %}
+    <div class="badge badge-red">Couldn't load the pool's figures: {{ card.error }}</div>
+    {% else %}
+    <div class="muted">Unavailable: the pool couldn't be reached.</div>
+    {% endif %}
+    <div>
+      <button id="econ-{{ card.source_id }}-retry" type="button" class="btn econ-retry" data-retry
+              hx-get="{{ card.self_url }}" hx-target="{{ mining_target }}" hx-swap="innerHTML settle:0ms">Retry</button>
+    </div>
+  </div>
+  {% else %}
+  {% set snapshot = card.snapshot %}
+  {% set estimate = card.estimate %}
+  <div class="econ-headline">
+    {% if estimate %}
+    <div>
+      <div class="big-number">{{ estimate.hashrate | human_hashrate }}</div>
+      <div class="muted">24 h average</div>
+      {% if card.seen %}<div class="muted fine-print">{{ card.seen }}</div>{% endif %}
+    </div>
+    <div class="muted econ-earns">
+      {%- if estimate.usd_day is not none -%}
+      earns about {{ m.usd(card.month_usd) }} a month · {{ m.xmr_rate(estimate.xmr_day) }} a day
+      {%- else -%}
+      earns about {{ m.xmr_rate(estimate.xmr_day) }} a day · dollar figures unavailable
+      {%- endif -%}
+    </div>
+    {% else %}
+    {% if snapshot %}
+    <div>
+      <div class="big-number">{{ snapshot.hashrate | human_hashrate }}</div>
+      <div class="muted">now</div>
+    </div>
+    {% endif %}
+    <div class="muted econ-earns">Earnings unavailable: the pool has no 24 h average or earnings rate for this wallet yet.</div>
+    {% endif %}
+  </div>
+
+  {% include "partials/economics_chart.html" %}
+
+  {% if card.no_stats %}
+  <div class="muted">{{ card.no_stats }}</div>
+  {% else %}
+  {% set devices = card.devices %}
+  {% set online = devices | selectattr("online") | list | length %}
+  <h3 class="econ-subhead">Devices{% if devices %} <span class="econ-subhead-note">{{ online }} of {{ devices | length }} online</span>{% endif %}</h3>
+  {% if devices %}
+  <ul class="econ-devices">
+    {% for device in devices %}
+    <li class="econ-device">
+      <span class="econ-device-name">
+        <span class="status-dot status-dot-{{ 'green' if device.online else 'gray' }}" aria-hidden="true"></span>
+        <span class="mono">{{ device.name }}</span>
+        {% if device.online %}<span class="sr-only">online</span>{% else %}<span class="badge badge-muted">offline</span>{% endif %}
+      </span>
+      {% if device.sparkline %}
+      <svg class="econ-spark" viewBox="0 0 110 26" preserveAspectRatio="none" aria-hidden="true" focusable="false"><polyline points="{{ device.sparkline }}"/></svg>
+      {% endif %}
+      <span class="mono econ-device-rate">{{ device.hashrate | human_hashrate }}</span>
+      <span class="muted fine-print">{% if device.last_share %}last share {{ device.last_share }}{% else %}no shares yet{% endif %}</span>
+      <span class="muted fine-print">{{ "{:,}".format(device.valid_shares) }} {{ device.valid_shares | plural("share") }}, {{ "{:,}".format(device.invalid_shares) }} invalid</span>
+      {% if devices | length > 1 %}
+      <button id="{{ device.pick_id }}" type="button" class="btn btn-quiet econ-pick"
+              aria-pressed="{{ 'true' if device.picked else 'false' }}" data-pick
+              aria-label="{{ ('Hide ' ~ device.name ~ ' on the chart') if device.picked else ('Show on chart: ' ~ device.name) }}"
+              hx-get="{{ device.pick_url }}" hx-target="{{ mining_target }}" hx-swap="innerHTML settle:0ms">{{ "Hide" if device.picked else "Show on chart" }}</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="muted">No device has sent the pool a share for this wallet yet.</div>
+  {% endif %}
+
+  <div class="row econ-figures">
+    <div class="mini-card">
+      <div class="muted">Pending at the pool</div>
+      <div class="econ-figure">{{ m.xmr(snapshot.pending_xmr) }}</div>
+      <div class="muted fine-print">{{ m.at_price(card.pending_usd) }}</div>
+      {% if card.pending_pct is not none %}
+      <div class="econ-progress">{{ progress_bar(card.pending_pct | round(1), "green") }}</div>
+      <div class="muted fine-print">{{ m.pct(card.pending_pct) }} of the {{ m.xmr_short(snapshot.payout_threshold_xmr) }} payout</div>
+      {% endif %}
+    </div>
+    <div class="mini-card">
+      <div class="muted">Paid to the wallet</div>
+      <div class="econ-figure">{{ m.xmr(snapshot.paid_xmr) }}</div>
+      <div class="muted fine-print">{{ m.at_price(card.paid_usd) }}</div>
+      <div class="muted fine-print">
+        {%- if snapshot.payment_count -%}
+        {{ "{:,}".format(snapshot.payment_count) }} {{ snapshot.payment_count | plural("payout") }}{% if card.last_payout %}, last on {{ card.last_payout }}{% endif %}
+        {%- else -%}No payouts yet{%- endif -%}
+      </div>
+      <div class="muted fine-print">The wallet's own balance isn't public: these are the pool's figures.</div>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="muted fine-print econ-source">
+    <span>MoneroOcean · updated {{ card.updated }}</span>
+    {% if card.stale %}<span class="badge badge-yellow" title="The pool couldn't be reached: this is its last good answer">stale</span>{% endif %}
+  </div>
+  {% for problem in card.errors %}<div class="muted fine-print">{{ problem }}</div>{% endfor %}
+  {% endif %}
+</div>
+{% endif %}

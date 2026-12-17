@@ -1,0 +1,16 @@
+{# The answer to an action that adds or takes out one /projects card
+   (partials_projects.py): the created project's card, with focus, or nothing
+   in place of the card taken out, and out of band (oob) the page's status
+   line and empty state and, after Quick create, a fresh New Project modal. #}
+{% if project %}
+{% with expanded = false %}{% include "partials/project_card_inline.html" %}{% endwith %}
+{% include "partials/projects_page_head.html" %}
+{% endif %}
+{% include "partials/projects_page_status.html" %}
+{% if refused %}
+{# A refused Delete project: why, in place of that card's error slot
+   (project_card_inline.html), focused, so it shows where the card is. #}
+<div id="proj-error-{{ refused_slug }}" data-action-error hx-swap-oob="true">
+  <div class="badge badge-red" role="alert" style="margin: 6px 0;" tabindex="-1" autofocus>{{ refused }}</div>
+</div>
+{% endif %}

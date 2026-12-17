@@ -1,0 +1,58 @@
+{# A repo's Bugs: Hermes's open major, then open minor bugs, and those it
+   found fixed on a later scan (collapsed). "Ask Hermes to fix" only fills in
+   the chat prompt (no autosend): you read it and press send. #}
+{% set scan = repo.scan %}
+{% macro bug_card(bug) -%}
+<div class="mini-card repo-bug repo-bug-{{ bug.severity }}">
+  <div class="repo-bug-head">
+    <strong>{{ bug.title }}</strong>
+    <span class="badge {{ 'badge-red' if bug.severity == 'major' else 'badge-yellow' }}" style="flex-shrink: 0;">{{ bug.severity }}</span>
+  </div>
+  {% if bug.location %}<div class="mono repo-bug-location">{{ bug.location }}</div>{% endif %}
+  {% if bug.details_html %}<div class="markdown-body repo-bug-text">{{ bug.details_html | safe }}</div>{% endif %}
+  {% if bug.fix_html %}
+  <div class="repo-bug-label">Suggested fix</div>
+  <div class="markdown-body repo-bug-text">{{ bug.fix_html | safe }}</div>
+  {% endif %}
+  <div class="repo-bug-foot">
+    <span class="muted">Found {{ bug.found_at or "—" }}{% if bug.found_commit %} at <span class="mono">{{ bug.found_commit }}</span>{% endif %}{% if bug.id %} · <span class="mono">{{ bug.id }}</span>{% endif %}</span>
+    <span class="repo-bug-actions">
+      {% if bug.fix_pr | http_url %}<a class="btn" href="{{ bug.fix_pr | http_url }}" target="_blank" rel="noopener" hx-boost="false">Fix PR ↗</a>{% endif %}
+      {% if bug.fix_prompt %}
+      <a class="btn" href="/hermes?prefill={{ bug.fix_prompt | urlencode }}" hx-boost="false"
+         aria-label="Ask Hermes to fix '{{ bug.title }}'" data-repo-fix-link>Ask Hermes to fix</a>
+      {% endif %}
+    </span>
+  </div>
+</div>
+{%- endmacro %}
+{% if scan and scan.unreadable %}
+<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: ~/.hermes/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
+{% elif not scan %}
+<p class="muted">{% if repo.status == "archived" %}Archived repos aren't scanned.{% elif repo.status == "empty" %}This repo has no commits yet.{% else %}No bug scan yet: Hermes scans new repos at {{ scan_times }}.{% endif %}</p>
+{% else %}
+{% if repo.archived and (scan.major or scan.minor) %}
+<p class="muted repo-archived-note">This repo is archived: GitHub takes no pushes or pull requests on it, so Hermes can't fix these. Unarchive it on GitHub first.</p>
+{% endif %}
+{% if not scan.major and not scan.minor %}
+<p class="muted">No open bugs.{% if scan.scan_kind == "major-only" %} The last scan looked for major bugs only.{% endif %}</p>
+{% endif %}
+{% for severity, heading in [("major", "Major"), ("minor", "Minor")] %}
+{% if scan[severity] %}
+<h3 class="card-title repo-bugs-title">{{ heading }} ({{ scan[severity] | length }})</h3>
+<div class="repo-bug-list">
+  {% for bug in scan[severity] %}{{ bug_card(bug) }}{% endfor %}
+</div>
+{% endif %}
+{% endfor %}
+{% if scan.resolved %}
+<details class="repo-resolved">
+  <summary>Resolved ({{ scan.resolved | length }})</summary>
+  <ul>
+    {% for bug in scan.resolved %}
+    <li><span class="badge badge-muted">{{ bug.severity }}</span> {{ bug.title }}{% if bug.location %} <span class="mono muted">{{ bug.location }}</span>{% endif %}{% if bug.resolved_at %} <span class="muted">· fixed by {{ bug.resolved_at }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% endif %}

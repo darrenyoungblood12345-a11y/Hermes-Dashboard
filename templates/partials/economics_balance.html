@@ -1,0 +1,52 @@
+{% import "partials/economics_macros.html" as m %}
+{# The balance (economics.get_balance): costs, income and what is left, a
+   month and a year. A group that left a row out of its total for want of a
+   figure says so, and which; a row whose figure leaves part out (`partial`:
+   an agent's AI usage couldn't be read) says whose. The net is partial when
+   either group is. With nothing in the ledger there is nothing to add up:
+   an invitation, not a table of zeros. #}
+{% set costs = balance.costs %}
+{% set income = balance.income %}
+{% set ledger_rows = (costs.rows | rejectattr("auto") | list) + income.rows %}
+{% set auto_figures = costs.rows | selectattr("auto") | selectattr("available") | list %}
+<div class="card">
+  <h2 class="card-title">Balance</h2>
+  {% if balance.broken %}
+  <div class="muted">Unavailable: economics.json can't be read. Fix the file, and the balance comes back.</div>
+  {% elif not ledger_rows and not auto_figures %}
+  <div class="muted" id="econ-balance-empty">Add a cost or an income source below to see what is left each month.</div>
+  {% else %}
+  <div class="econ-scroll" id="econ-balance-table" tabindex="0" role="region" aria-label="Balance">
+    <table class="econ-table econ-balance">
+      <thead>
+        <tr><th scope="col"><span class="sr-only">Group</span></th><th scope="col" class="econ-num">Per month</th><th scope="col" class="econ-num">Per year</th></tr>
+      </thead>
+      <tbody>
+        {% for label, group in (("Costs", costs), ("Income", income)) %}
+        <tr>
+          <th scope="row">{{ label }}{% if group.partial %} <span class="badge badge-yellow">partial</span>{% endif %}</th>
+          <td class="econ-num">{{ m.usd(group.monthly_usd) }}</td>
+          <td class="econ-num">{{ m.usd(group.yearly_usd) }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="econ-total">
+          <th scope="row">Net{% if balance.net.partial %} <span class="badge badge-yellow">partial</span>{% endif %}</th>
+          <td class="econ-num">{{ m.net(balance.net.monthly_usd) }}</td>
+          <td class="econ-num">{{ m.net(balance.net.yearly_usd) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% for label, group in (("costs", costs), ("income", income)) if group.partial %}
+  {% set left_out = group.rows | rejectattr("available") | map(attribute="name") | list %}
+  {% set part_out = group.rows | selectattr("available") | selectattr("partial") | list %}
+  {% if left_out or not part_out %}
+  <div class="muted fine-print">Left out of the {{ label }}, with no figure: {{ left_out | join(", ") if left_out else "a row" }}.</div>
+  {% endif %}
+  {% for row in part_out %}
+  <div class="muted fine-print">Part of the {{ label }} is left out: {{ row.missing | join("'s and ") }}'s usage couldn't be read, so it isn't in {{ row.name }}.</div>
+  {% endfor %}
+  {% endfor %}
+  {% if balance.formula %}<div class="muted fine-print econ-formula">{{ balance.formula }}</div>{% endif %}
+  {% endif %}
+</div>

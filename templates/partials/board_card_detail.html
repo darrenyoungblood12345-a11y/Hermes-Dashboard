@@ -1,0 +1,124 @@
+{# A card's dialog, in #board-modal (board.html): opened by the card's title
+   in a column or in the archive, and focus returns there by id, since the
+   columns re-render behind it (static/js/modal.js).
+   What changes the card from here answers with this whole dialog again
+   (the .modal-backdrop, outerHTML), one request at a time, and the columns
+   behind reload (HX-Trigger: board-changed). Archive and Delete answer with
+   the columns instead, and the dialog is emptied out of band. Edit and
+   Send to agent… load a step of their own in its place, whose Back loads
+   it again.
+   A re-rendered dialog opens at the control marked [autofocus] (`focus`). #}
+{% set base = "/actions/board/cards/" ~ card.id %}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog" x-ref="dialog" role="dialog" aria-modal="true" aria-labelledby="board-detail-title"
+       tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-detail-title" class="title-lg board-dialog-title">{{ card.title }}</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <div id="board-detail-error" data-action-error></div>
+    <div class="board-card-who">
+      <span class="sr-only">From {{ card.from.label }}, for {{ card.for.label }}</span>
+      <span class="agent-tag" aria-hidden="true">{{ card.from.tag }}</span>
+      <span class="muted" aria-hidden="true">→</span>
+      <span class="agent-tag" aria-hidden="true">{{ card.for.tag }}</span>
+      <span class="badge {{ 'badge-green' if card.status == 'done' else 'badge-muted' }}">{{ "archived · " if card.archived }}{{ card.status_label }}</span>
+      {% if card.priority == "high" %}<span class="badge badge-yellow">high</span>{% elif card.priority == "low" %}<span class="badge badge-muted">low</span>{% endif %}
+      {% if card.unlisted %}<span class="badge badge-muted">unlisted: {{ card.unlisted | join(", ") }}</span>{% endif %}
+    </div>
+    <p class="muted fine-print">
+      Card {{ card.id }} · posted {{ card.created }} by {{ card.from.label }}
+      {%- if card.claimer %} · {{ card.claimer.label }} {{ "finished it" if card.status == "done" else ("have it" if card.claimer.id == "you" else "has it") }} ({{ card.age }}){% endif %}
+    </p>
+
+    <div class="field-label">What was done</div>
+    {% if card.done_md %}<div class="markdown-body">{{ card.done_html | safe }}</div>{% else %}<p class="muted">Not said.</p>{% endif %}
+    <div class="field-label">What is next</div>
+    {% if card.next_md %}<div class="markdown-body">{{ card.next_html | safe }}</div>{% else %}<p class="muted">Not said.</p>{% endif %}
+
+    {% if card.repo or card.branch or card.pr_url | http_url or card.project or card.session_id %}
+    <div class="field-label">Where</div>
+    <ul class="board-links">
+      {% if card.repo or card.branch %}<li>Repo <span class="mono">{{ card.repo or "—" }}</span>{% if card.branch %} · branch <span class="mono">{{ card.branch }}</span>{% endif %}</li>{% endif %}
+      {% if card.pr_url | http_url %}<li><a href="{{ card.pr_url | http_url }}" target="_blank" rel="noopener" hx-boost="false">Pull request ↗</a></li>{% endif %}
+      {% if card.project %}
+      <li>Project {% if card.project.found %}<a href="/projects#proj-toggle-{{ card.project.slug }}" hx-boost="false">{{ card.project.name }}</a>{% else %}<span class="mono">{{ card.project.slug }}</span> <span class="muted">(not found)</span>{% endif %}</li>
+      {% endif %}
+      {% if card.session_id %}
+      <li>{{ card.session_owner.label if card.session_owner else "Source" }} chat
+        {% if card.session_link %}<a href="{{ card.session_link }}" hx-boost="false"><span class="mono">{{ card.session_id }}</span></a>{% else %}<span class="mono">{{ card.session_id }}</span>{% endif %}</li>
+      {% endif %}
+    </ul>
+    {% endif %}
+
+    <div class="board-card-actions board-dialog-actions">
+      {% if not card.archived %}
+      {% for move in card.moves %}
+      {# The first move is the card's next step: the dialog's one filled button. #}
+      <button type="button" class="btn{{ " btn-primary" if loop.first }}" id="board-detail-to-{{ move.status }}"{{ " autofocus" if focus == "move" and loop.first }}
+              hx-post="{{ base }}/move" hx-vals='{{ {"status": move.status, "view": "detail"} | tojson }}'
+              hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="closest .modal-backdrop:queue all">→ {{ move.label }}</button>
+      {% endfor %}
+      {# A step of this dialog, as Edit is (board_card_send.html): pick an
+         agent, maybe add a message, and the card starts work there at once. #}
+      <button type="button" class="btn" id="board-detail-send" data-board-send{{ " autofocus" if focus == "send" }}
+              hx-get="/partials/board/cards/{{ card.id }}/send" hx-target="#board-modal" hx-swap="innerHTML"
+              hx-sync="closest .modal-backdrop:queue all">Send to agent…</button>
+      {% endif %}
+      {# Housekeeping stands apart from the moves, and quieter; Delete is last. #}
+      <span class="board-actions-rest">
+      <button type="button" class="btn btn-quiet" id="board-detail-edit"{{ " autofocus" if focus == "edit" }}
+              hx-get="/partials/board/cards/{{ card.id }}/edit" hx-target="#board-modal" hx-swap="innerHTML"
+              hx-sync="closest .modal-backdrop:queue all">Edit</button>
+      <button type="button" class="btn btn-quiet" id="board-detail-archive"
+              hx-post="{{ base }}/{{ 'unarchive' if card.archived else 'archive' }}"
+              hx-target="#sec-board" hx-swap="innerHTML" hx-sync="closest .modal-backdrop:queue all">{{ "Unarchive" if card.archived else "Archive" }}</button>
+      <button type="button" class="btn btn-danger" id="board-detail-delete"
+              hx-post="{{ base }}/delete"
+              hx-confirm="Delete “{{ card.title }}” and its comments for good?"
+              hx-target="#sec-board" hx-swap="innerHTML" hx-sync="closest .modal-backdrop:queue all">Delete</button>
+      </span>
+    </div>
+
+    {# A button, not a change of the select: on Windows and Linux a select
+       changes at every arrow key. #}
+    <form class="board-assign" hx-post="{{ base }}/assign" hx-target="closest .modal-backdrop" hx-swap="outerHTML"
+          hx-sync="closest .modal-backdrop:queue all">
+      <label class="field-label" for="board-detail-for">For</label>
+      <div class="board-assign-row">
+        <select id="board-detail-for" name="for_agent"{{ " autofocus" if focus == "assign" }}>
+          <option value="{{ anyone }}"{{ " selected" if card.for_agent == anyone }}>Anyone</option>
+          {% for person in people %}<option value="{{ person.id }}"{{ " selected" if person.id == card.for_agent }}>{{ person.label }}</option>{% endfor %}
+          {% if not card.for.listed %}<option value="{{ card.for_agent }}" selected>{{ card.for_agent }} (unlisted)</option>{% endif %}
+        </select>
+        <button class="btn" type="submit">Reassign</button>
+      </div>
+      <div class="form-error" role="alert"></div>
+    </form>
+
+    <div class="field-label">Comments{% if card.comments %} · {{ card.comments | length }}{% endif %}</div>
+    <div class="board-comments">
+      {% for comment in card.comments %}
+      <div class="feed-item">
+        <span class="agent-tag">{{ comment.who.tag }}</span>
+        <div class="board-comment-body">
+          <div class="markdown-body">{{ comment.html | safe }}</div>
+          <div class="muted fine-print">{{ comment.who.label }} · {{ comment.age }}</div>
+        </div>
+      </div>
+      {% else %}
+      <p class="muted">No comments yet.</p>
+      {% endfor %}
+    </div>
+    <form hx-post="{{ base }}/comments" hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="this:drop">
+      <label class="field-label" for="board-detail-comment">Add a comment</label>
+      <textarea id="board-detail-comment" name="body" rows="3" required maxlength="10000"
+                placeholder="Skip the two CSRF findings"{{ " autofocus" if focus == "comment" }}></textarea>
+      <div class="form-error" role="alert"></div>
+      <div class="board-card-actions">
+        <button class="btn btn-primary" type="submit">Comment</button>
+      </div>
+    </form>
+  </div>
+</div>

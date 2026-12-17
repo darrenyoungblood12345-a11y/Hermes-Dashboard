@@ -1,0 +1,57 @@
+{% macro fmt_amt(v, unit="") -%}
+{%- if v is none -%}—{%- elif v == 0 -%}0{{ unit }}{%- elif v < 0.01 -%}{{ "%.6f" | format(v) }}{{ unit }}{%- elif v < 1 -%}{{ "%.4f" | format(v) }}{{ unit }}{%- else -%}{{ "{:,.2f}".format(v) }}{{ unit }}{%- endif -%}
+{%- endmacro %}
+<form class="calc-form" hx-get="/partials/projects/{{ slug }}/widgets/{{ widget.id }}/calc"
+      hx-target="closest .widget-calc" hx-swap="innerHTML">
+  {# The ids also let htmx put focus (and the caret) back in the field, or on
+     the button, after "Update" re-renders this form. step="any": any
+     hashrate (0.25, 1.05) is valid; min/max are widgets.HASHRATE_MIN_THS/
+     HASHRATE_MAX_THS. A whole hashrate shows as "1000000", not "1000000.0".
+     The hashrate shown after "Update" is asked for again when the card is
+     re-rendered (static/js/project-card.js). #}
+  {% set hashrate = est.hashrate_ths %}
+  <label class="muted" for="calc-hashrate-{{ slug }}-{{ widget.id }}">Hashrate</label>
+  <input type="number" name="hashrate_ths" id="calc-hashrate-{{ slug }}-{{ widget.id }}"
+         value="{{ hashrate | int if hashrate.is_integer() else hashrate }}" step="any" min="0.001" max="1000000" class="calc-hashrate">
+  <span class="muted">TH/s</span>
+  <button class="btn" type="submit" id="calc-update-{{ slug }}-{{ widget.id }}">Update</button>
+</form>
+{% if input_error %}
+<div class="muted calc-error" role="alert">⚠ {{ input_error }}</div>
+{% endif %}
+{% if est.ok %}
+<table class="calc-table">
+  <tr><th></th><th>PRL</th><th>USD</th></tr>
+  {% for period in ["hour", "day", "month"] %}
+  <tr>
+    <td class="muted">per {{ period }}</td>
+    <td class="mono">{{ fmt_amt(est.pool_estimate[period].prl) }}</td>
+    <td class="mono">{% if est.pool_estimate[period].usd is not none %}${{ fmt_amt(est.pool_estimate[period].usd) }}{% else %}<span class="badge badge-red">Unavailable</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+<div class="muted calc-pool-line">
+  Pool {{ est.pool.pool_hashrate | human_hashrate }} · network {{ est.pool.net_hashrate | human_hashrate }} ·
+  {{ est.pool.miners }} miners / {{ est.pool.workers }} workers ·
+  reward {{ "%.0f" | format(est.pool.block_reward) }} PRL / {{ "%.0f" | format(est.pool.block_time) }}s ·
+  fee {{ "%.0f" | format(est.pool.fee * 100) }}% {{ est.pool.fee_type }}
+</div>
+<details class="calc-details">
+  <summary class="muted">Formula &amp; assumptions</summary>
+  <div class="muted">
+    Primary figures use Kryptex's pool-reported <span class="mono">estimated_profit_day</span> × your hashrate.<br>
+    Raw network estimate (for comparison): {% if est.raw_estimate %}<span class="mono">{{ fmt_amt(est.raw_estimate["day"].prl) }} PRL/day{% if est.raw_estimate["day"].usd is not none %} ≈ ${{ fmt_amt(est.raw_estimate["day"].usd) }}/day{% endif %}</span>{% else %}—{% endif %}<br>
+    {{ est.formula }}
+  </div>
+</details>
+{% else %}
+<div class="badge badge-red" style="margin: 6px 0;">Could not fetch live pool stats</div>
+{% endif %}
+{% for e in est.errors %}
+<div class="muted calc-error">⚠ {{ e }}</div>
+{% endfor %}
+<div class="muted widget-source">
+  {% if est.sources %}{{ est.sources | join(" + ") }} · updated {{ updated }}{% else %}No live data sources reachable.{% endif %}
+  {% if est.pearl_price is not none %} · PEARL ${{ "%.4f" | format(est.pearl_price) }}{% if est.pearl_price_stale %}
+  <span class="badge badge-yellow" title="Live price fetch failed; USD amounts use the last price, fetched at {{ price_updated }}.">stale · {{ price_updated }}</span>{% endif %}{% endif %}
+</div>

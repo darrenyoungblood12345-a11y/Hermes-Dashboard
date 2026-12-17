@@ -1,0 +1,23 @@
+[project]
+name = "hermes-os-dashboard"
+version = "0.1.0"
+description = "Hermes Agentic OS Dashboard — self-hosted overview of the Hermes agent"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.12",
+    "pyyaml>=6.0",
+    "markdown-it-py>=3.0",
+    "nh3>=0.2",
+    "httpx>=0.27",
+    "python-frontmatter>=1.1",
+    "agent-client-protocol==0.9.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

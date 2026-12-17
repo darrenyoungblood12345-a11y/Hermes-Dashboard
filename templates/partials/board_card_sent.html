@@ -1,0 +1,26 @@
+{# What a card's Send answers with (board_send.board_card_send_action), in
+   place of its Send step (board_card_send.html): who has the card now and
+   how to follow the work, and anything to know about a run that did start
+   (`result.warning`). The columns behind reload (HX-Trigger: board-changed):
+   the card is that agent's, with a comment by You that records the send.
+   Back to the card loads its dialog, at its send button. #}
+<div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
+     @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
+  <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
+       aria-labelledby="board-sent-heading" tabindex="-1">
+    <div class="modal-head">
+      <strong id="board-sent-heading" class="title-lg">Sent</strong>
+      <button class="btn" type="button" @click="close()" aria-label="Close">✕</button>
+    </div>
+    <p class="board-sent-what">“{{ card.title }}” was sent to {{ who }}.</p>
+    {% if result.follow %}<p class="muted fine-print board-sent-what">{{ result.follow }}</p>{% endif %}
+    {% if result.warning %}<div class="badge badge-yellow board-sent-warning">{{ result.warning }}</div>{% endif %}
+    <div class="board-card-actions">
+      {% if link %}<a class="btn" id="board-sent-chat" href="{{ link }}" hx-boost="false">{{ link_text }}</a>{% endif %}
+      <button class="btn btn-primary" type="button" id="board-sent-back" autofocus
+              hx-get="/partials/board/cards/{{ card.id }}?focus=send" hx-target="#board-modal" hx-swap="innerHTML"
+              hx-sync="this:drop">Back to the card</button>
+      <button class="btn" type="button" id="board-sent-close" @click="close()">Close</button>
+    </div>
+  </div>
+</div>

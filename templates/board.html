@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+{# The heading and its New card form are part of the page. A card's dialog
+   (its details, edit form and comments) loads into #board-modal. Both are
+   outside #sec-board, which reloads every 20 s and after each change: a
+   refresh never touches a dialog, or anything typed in one.
+   The refresh is on the section, outside what it swaps, so an error card
+   swapped in can't stop it; it shares the section's sync slot with the
+   cards' buttons (hx-sync="#sec-board:drop"): a refresh is dropped while an
+   action is on its way, and an action aborts a refresh on its way. #}
+{% include "partials/board_head.html" %}
+{% include "partials/board_operator.html" %}
+<div id="board-modal"></div>
+<section id="sec-board" hx-get="/partials/board" hx-trigger="load, every 20s, board-changed from:body"
+         hx-sync="this:abort" class="skeleton"></section>
+{# Outside the columns, so a refresh doesn't close it. #}
+<details class="card board-archive" id="board-archive">
+  <summary class="card-title">Archived</summary>
+  <div id="sec-board-archived" hx-get="/partials/board/archived" hx-trigger="load, board-archive-changed from:body"
+       hx-target="this" hx-swap="innerHTML" hx-sync="this:replace"></div>
+</details>
+{% endblock %}
