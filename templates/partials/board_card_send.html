@@ -2,9 +2,10 @@
    (board_card_detail.html), as Edit is: pick an agent, maybe add a message,
    Send. The card and its context then start work on that agent at once
    (card_send.send_card), and the Sent view (board_card_sent.html) takes the
-   form's place. A refused send (the agent can't be reached, the card changed
-   meanwhile) is said in the form's .form-error, and the agent picked and the
-   message typed stay. Back loads the dialog again, at its send button; it
+   form's place. A refused send (the agent can't be reached, say) is said in
+   the form's .form-error, and the agent picked and the message typed stay.
+   One refused because the card was edited, moved or commented on meanwhile
+   opens this step afresh, with the same agent and message (`notice`). Back loads the dialog again, at its send button; it
    waits for a send on its way, whose answer is never lost.
    The rows are the agents this device can send to (board_send._row): who is
    sending is the request's own address, never a field here. Each remote
@@ -25,6 +26,8 @@
           hx-swap="outerHTML" hx-sync="this:drop">
       <input type="hidden" name="send_key" value="{{ send_key }}">
       <input type="hidden" name="revision" value="{{ revision }}">
+      {# Where the card stood as the form was drawn (board.seen_state). #}
+      <input type="hidden" name="seen" value="{{ seen }}">
       {# What each choice resolved to as the form was drawn: a send to one
          that means another machine now is refused (card_send._prepared). #}
       <input type="hidden" name="offered" value="{{ offered }}">

@@ -4,13 +4,15 @@
 opened, whoever made the link: a page of another site could open a tab on
 any prompt and Hermes ran it. Now only the links the dashboard makes do:
 
-- a Daily Overview "Do it" hand-off (daily_actions.chat_handoff_url): its
-  daily_action token names a suggestion that is still there and not done,
-  the text is that suggestion's prompt, and it names no project (the
-  dashboard puts none in a hand-off; chat_send sends none with one either);
-- "Chat about this project": the link carries sig=, an HMAC of the text,
-  the project and the source with the download links' key
-  (chat_files.sign_text), which only this dashboard holds.
+- a Daily Overview "Do it" hand-off (daily_actions.chat_handoff_url): the
+  link carries sig=, an HMAC of the text and its daily_action token with the
+  download links' key (chat_files.sign_text), which only this dashboard
+  holds. The token, a plain hash, proves nothing by itself. It must also name
+  a suggestion that is still there and not done, whose prompt is the text,
+  and the link no project (the dashboard puts none in a hand-off; chat_send
+  sends none with one either);
+- "Chat about this project": its sig= is an HMAC of the text, the project
+  and the source with the same key.
 
 /hermes marks its chat form for one of those (data-autosend), and chat.js
 sends only then. Any other prefill waits in the box for Send.
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 # What the signature is for, signed with the rest: never valid for another use.
 PURPOSE = "chat-autosend"
+HANDOFF_PURPOSE = "daily-handoff-autosend"
 # The parameters the decision reads, each of which a link may carry once:
 # chat.js reads the first of a repeated one, this module the last.
 LINK_PARAMS = ("prefill", "autosend", "auto", "source", "project", "daily_action", "sig")
@@ -35,8 +38,18 @@ def link_signature(text: str, project: str, source: str) -> str:
     """sig= for a link that opens the chat on *project* and sends *text*
     (templates: autosend_sig). "" when the key can't be read or made: the
     link then fills the box and waits for Send, and the card still shows."""
+    return _signature(PURPOSE, text, project, source)
+
+
+def handoff_signature(text: str, token: str) -> str:
+    """sig= for a Daily Overview hand-off of *text* under *token*
+    (daily_actions.chat_handoff_url). "" as for link_signature."""
+    return _signature(HANDOFF_PURPOSE, text, token)
+
+
+def _signature(*parts: str) -> str:
     try:
-        return chat_files.sign_text(PURPOSE, text, project, source)
+        return chat_files.sign_text(*parts)
     except OSError as error:
         logger.warning("Couldn't sign a chat link (it won't send by itself): %s", error)
         return ""
@@ -54,7 +67,9 @@ def may_autosend(params: ImmutableMultiDict) -> bool:
         return False
     try:
         if "daily_action" in params:
-            return _handoff_ready(params["daily_action"], text, params.get("project", ""))
+            token = params["daily_action"]
+            return (chat_files.verify_text(params.get("sig", ""), HANDOFF_PURPOSE, text, token)
+                    and _handoff_ready(token, text, params.get("project", "")))
         return chat_files.verify_text(
             params.get("sig", ""), PURPOSE, text, params.get("project", ""), params.get("source", ""),
         )
@@ -78,4 +93,17 @@ def _handoff_ready(token: str, text: str, project: str) -> bool:
     if handoff is None:
         return False
     _date, _index, suggestion = handoff
-    return text == daily_actions.build_chat_prompt(suggestion) and not daily_actions.is_handoff_done(token)
+    return is_handoff_text(text, suggestion) and not daily_actions.is_handoff_done(token)
+
+
+def is_handoff_text(text: str, suggestion: dict) -> bool:
+    """Whether *text* is *suggestion*'s hand-off prompt
+    (daily_actions.build_chat_prompt), as a browser sends it from the chat
+    box: CRLF line breaks, whitespace around it trimmed. Any other text, the
+    prompt edited too, is not the suggestion's to run (chat_send)."""
+    from app.services import daily_actions
+
+    def plain(value: str) -> str:
+        return value.replace("\r\n", "\n").strip()
+
+    return plain(text) == plain(daily_actions.build_chat_prompt(suggestion))

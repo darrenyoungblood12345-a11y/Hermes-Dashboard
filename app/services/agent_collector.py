@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -24,8 +25,9 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
-VERSION = 1
+VERSION = 2
 
 # What the dashboard reads of state.db (app/db.py, services/sessions.py,
 # cost.py, tasks.py). Not the search index, and not the gateway's routing or
@@ -44,7 +46,13 @@ ROW_FILTERS = {
 # the gateway's runtime settings, API keys and headers included. A value
 # written and then overwritten could stay readable in the file's free pages.
 SCRUB_JSON_FUNCTION = "hermes_os_scrub_json"
-SCRUBBED_COLUMNS = {("sessions", "model_config"): SCRUB_JSON_FUNCTION}
+# A custom endpoint's URL may have credentials in its userinfo or its query.
+SCRUB_URL_FUNCTION = "hermes_os_scrub_url"
+SCRUBBED_COLUMNS = {
+    ("sessions", "model_config"): SCRUB_JSON_FUNCTION,
+    ("sessions", "billing_base_url"): SCRUB_URL_FUNCTION,
+    ("session_model_usage", "billing_base_url"): SCRUB_URL_FUNCTION,
+}
 # The top-level config.yaml blocks the dashboard's cards read.
 CONFIG_BLOCKS = frozenset((
     "model", "fallback_providers", "memory", "toolsets", "agent", "mcp_servers", "plugins", "platforms", "gateway",
@@ -56,6 +64,10 @@ EXCLUDED_SKILL_DIRS = frozenset((
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".curator_state",
 ))
 MEMORY_FILES = ("MEMORY.md", "USER.md")
+# The largest state.db the dashboard takes (agent_sync.MAX_DB_BYTES), and what
+# stays free in the temp folder (RAM, on some machines) while it is copied.
+MAX_DB_BYTES = 1024 ** 3
+MIN_FREE_BYTES = 256 * 1024 * 1024
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_SKILLS = 2000
 # As agent_sync.MEMBER_RULES takes them: folders between skills/ and a
@@ -72,9 +84,12 @@ _SECRET_KEY = re.compile(
     r"(?i)(?:^(?:env|headers|auth)$|(?:api[_-]?keys?|(?:^|[_-])keys?|tokens?|secrets?|passwords?|passwd|passphrase"
     r"|authorization|credentials?|private[_-]?key|bearer|cookies?)$)"
 )
-# Values that say nothing of a secret, kept as they are: a count
-# (max_tokens: 4096), a flag, and nothing at all ("" is no credential).
-_PLAIN_SCALAR = re.compile(r"^(?:-?\d+(?:\.\d+)?|true|false|yes|no|on|off|null|~|\[\]|\{\}|\"\"|'')$", re.I)
+# Values that say nothing of a secret, kept as they are: a flag, nothing at
+# all ("" is no credential), and a number under a key that counts tokens
+# (max_tokens: 4096). Any other secret-named key's number may be its secret.
+_PLAIN_SCALAR = re.compile(r"^(?:true|false|yes|no|on|off|null|~|\[\]|\{\}|\"\"|'')$", re.I)
+_NUMBER = re.compile(r"^-?\d+(?:\.\d+)?$")
+_COUNT_KEY = re.compile(r"(?i)tokens$")
 # A key inside an inline mapping ({enabled: true, token: x}), and the plain
 # or quoted value after it.
 _FLOW_KEY = re.compile(r"[{\[,]\s*([\"']?)([^\s\"':,{}\[\]][^\"':,{}\[\]]*)\1\s*:\s*")
@@ -142,12 +157,31 @@ def _scrubbed_json(value):
         return None
 
 
-def _register_scrubber(con):
+def _scrubbed_url(value):
+    """A URL column's value as the copy has it: scheme, host, port and path
+    only. "" for one that can't be read as a URL, NULL for NULL. Run by
+    SQLite for each row, as _scrubbed_json is."""
+    if value is None:
+        return None
     try:
-        con.create_function(SCRUB_JSON_FUNCTION, 1, _scrubbed_json, deterministic=True)
-    except (TypeError, sqlite3.NotSupportedError):
-        # No deterministic= before Python 3.8, nor in a SQLite before 3.8.3.
-        con.create_function(SCRUB_JSON_FUNCTION, 1, _scrubbed_json)
+        url = urlsplit(value)
+        url.port  # raises for one that is no number
+        if not url.hostname:
+            return ""
+        if "@" in url.path.lstrip("/").split("/")[0]:
+            return ""  # user:12/ss@host: a password with a "/" in it, read as a port and a path
+        return scrub_text(urlunsplit((url.scheme, url.netloc.rpartition("@")[2], url.path, "", "")))
+    except Exception:
+        return ""
+
+
+def _register_scrubbers(con):
+    for name, function in ((SCRUB_JSON_FUNCTION, _scrubbed_json), (SCRUB_URL_FUNCTION, _scrubbed_url)):
+        try:
+            con.create_function(name, 1, function, deterministic=True)
+        except (TypeError, sqlite3.NotSupportedError):
+            # No deterministic= before Python 3.8, nor in a SQLite before 3.8.3.
+            con.create_function(name, 1, function)
 
 
 def _quote(name):
@@ -200,6 +234,18 @@ def _attach(con, source):
         return stamp
 
 
+def _copy_budget(folder):
+    """The bytes the copy made in *folder* may grow to. A third of the room
+    there: rebuilding it (VACUUM) takes a second copy and a journal, each
+    about its size."""
+    return max(0, min(MAX_DB_BYTES, (shutil.disk_usage(str(folder)).free - MIN_FREE_BYTES) // 3))
+
+
+def _is_full(error):
+    """Whether SQLite says it ran out of room: of its budget, or the disk's."""
+    return "is full" in str(error)
+
+
 def snapshot_db(source, dest):
     """Copy the wanted tables of the live state.db into a new database at
     *dest*, as one read transaction sees them. The source is opened read-only
@@ -208,12 +254,18 @@ def snapshot_db(source, dest):
     A column in SCRUBBED_COLUMNS is scrubbed as it is copied, so only the
     scrubbed value is ever written to *dest*. And the copy deletes securely
     (old bytes zeroed) and is rebuilt (VACUUM) once it is done, so no page of
-    it keeps what it no longer holds, whatever this machine's SQLite does."""
+    it keeps what it no longer holds, whatever this machine's SQLite does.
+
+    A copy that would outgrow _copy_budget is given up on as it is written:
+    the source's own size says little (its search index isn't copied)."""
     source = Path(source).resolve()
+    budget = _copy_budget(Path(dest).resolve().parent)
     con = sqlite3.connect(Path(dest).resolve().as_uri(), uri=True, isolation_level=None, timeout=5)
     try:
         con.execute("PRAGMA main.secure_delete = ON")
-        _register_scrubber(con)
+        page_size = con.execute("PRAGMA main.page_size").fetchone()[0]
+        con.execute("PRAGMA main.max_page_count = %d" % max(1, budget // page_size))  # 0 would set no limit
+        _register_scrubbers(con)
         unlocked = _attach(con, source)
         con.execute("BEGIN")
         master = con.execute(
@@ -226,12 +278,13 @@ def snapshot_db(source, dest):
                 continue
             quoted = _quote(table)
             where = ROW_FILTERS.get(table)
+            keyless = "CREATE TABLE main.%s AS SELECT * FROM src.%s WHERE 0" % (quoted, quoted)
             con.execute("SAVEPOINT one_table")
             try:
                 try:
                     con.execute(tables[table])
                 except sqlite3.Error:
-                    con.execute("CREATE TABLE main.%s AS SELECT * FROM src.%s WHERE 0" % (quoted, quoted))
+                    con.execute(keyless)
                 # Column by column, by name: a scrubbed one through its function.
                 columns = [row[1] for row in con.execute("PRAGMA main.table_info(%s)" % quoted)]
                 values = [
@@ -239,12 +292,26 @@ def snapshot_db(source, dest):
                     if (table, column) in SCRUBBED_COLUMNS else _quote(column)
                     for column in columns
                 ]
-                con.execute("INSERT INTO main.%s (%s) SELECT %s FROM src.%s%s" % (
+                insert = "INSERT INTO main.%s (%s) SELECT %s FROM src.%s%s" % (
                     quoted, ", ".join(_quote(column) for column in columns), ", ".join(values), quoted,
                     " WHERE " + where if where else "",
-                ))
-            except sqlite3.Error:
-                if not where:
+                )
+                try:
+                    con.execute(insert)
+                except sqlite3.IntegrityError:
+                    if where:
+                        raise
+                    # Two usage rows whose key differed only in what was
+                    # scrubbed from their URLs: the copy keeps both, without
+                    # the key, and an index in its place.
+                    con.execute("ROLLBACK TO one_table")
+                    con.execute(keyless)
+                    con.execute(insert)
+                    if "session_id" in columns:
+                        con.execute("CREATE INDEX main.%s ON %s (session_id)" % (
+                            _quote("hermes_os_%s_session" % table), quoted))
+            except sqlite3.Error as error:
+                if not where or _is_full(error):
                     raise
                 con.execute("ROLLBACK TO one_table")  # leave a table we can't filter out
             else:
@@ -254,8 +321,10 @@ def snapshot_db(source, dest):
             if kind == "index" and table in copied:
                 try:
                     con.execute(sql)
-                except sqlite3.Error:
-                    pass  # an index is only speed
+                except sqlite3.Error as error:
+                    if _is_full(error):
+                        raise
+                    # else: an index is only speed
         con.execute("COMMIT")
         con.execute("DETACH DATABASE src")
         if unlocked is not None and unlocked != _stamp(source):
@@ -263,6 +332,11 @@ def snapshot_db(source, dest):
         # Rebuilt from what it holds: no free page or freed cell of it is
         # left with anything else (a table left out, a SAVEPOINT rolled back).
         con.execute("VACUUM")
+    except sqlite3.OperationalError as error:
+        if not _is_full(error):
+            raise
+        raise RuntimeError("the copy of state.db would take more than the %d MB it may use of the temp folder"
+                           % (budget // (1024 * 1024)))
     finally:
         con.close()
 
@@ -273,6 +347,11 @@ def scrub_text(text):
     for shape in _SECRET_SHAPES:
         text = shape.sub(SET, text)
     return _URL_USERINFO.sub(r"\1" + SET + "@", text)
+
+
+def _says_nothing(key, value):
+    """Whether a secret-named key's plain value is one to keep as it is."""
+    return bool(_PLAIN_SCALAR.match(value) or (_NUMBER.match(value) and _COUNT_KEY.search(key)))
 
 
 def _indent(line):
@@ -291,7 +370,7 @@ def _scrub_flow(text):
         value = _FLOW_VALUE.match(text, key.end())
         if text[value.end():].lstrip()[:1] not in (",", "}", "]"):
             return None
-        if not _PLAIN_SCALAR.match(value.group().strip()):
+        if not _says_nothing(key.group(2).strip(), value.group().strip()):
             done.append(text[pos:key.end()] + json.dumps(SET))
             pos = value.end()
     return "".join(done) + text[pos:]
@@ -333,7 +412,7 @@ def scrub_config(text):
         found = _KEY_LINE.match(line)
         if found and _SECRET_KEY.search(found.group(3).strip()):
             value = found.group(4).split(" #", 1)[0].strip()
-            scrubbed = line.rstrip() if _PLAIN_SCALAR.match(value) else None
+            scrubbed = line.rstrip() if _says_nothing(found.group(3).strip(), value) else None
         else:
             scrubbed = _scrub_flow(line.rstrip())
         if scrubbed is None:
@@ -411,7 +490,8 @@ def _part(parts, name, collect):
     except FileNotFoundError:
         parts[name] = "missing"
     except Exception as error:  # noqa: BLE001 - one part failing must not stop the others
-        parts[name] = "error: %s" % (str(error)[:200] or type(error).__name__)
+        # Scrubbed whole, then cut: a secret cut short no longer looks like one.
+        parts[name] = "error: %s" % (scrub_text(str(error))[:200] or type(error).__name__)
 
 
 def _collect_db(home, fingerprint, have, archive):
@@ -523,7 +603,8 @@ def _run_cli(hermes, home, *args):
         stdin=subprocess.DEVNULL, timeout=CLI_TIMEOUT_S, env=env,
     )
     if result.returncode != 0:
-        tail = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()[-200:]
+        said = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+        tail = scrub_text(said)[-200:]  # in this order: a secret cut short no longer looks like one
         raise RuntimeError("hermes %s failed (exit %d): %s" % (" ".join(args), result.returncode, tail))
     return result.stdout
 
@@ -531,7 +612,10 @@ def _run_cli(hermes, home, *args):
 def _collect_cli(home, hermes, name, archive, *args):
     if not hermes:
         raise FileNotFoundError("hermes")
-    archive.add_bytes(name, _run_cli(hermes, home, *args)[:MAX_TEXT_BYTES])
+    # What a cron script printed as it failed is in the list: shown on the
+    # dashboard's card, less any secret it printed.
+    said = _run_cli(hermes, home, *args).decode("utf-8", errors="replace")
+    archive.add_bytes(name, scrub_text(said).encode("utf-8")[:MAX_TEXT_BYTES])
 
 
 def _collect_env_keys(home, archive):

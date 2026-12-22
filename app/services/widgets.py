@@ -134,7 +134,8 @@ def add_widget(slug: str, wtype: str, title: str, config: dict) -> str:
 STALE_WIDGET = "That widget was changed elsewhere; these are the current widgets, try again."
 
 
-def delete_widget(slug: str, widget_id: str, nth: int = 0, expected: str | None = None) -> None:
+def delete_widget(slug: str, widget_id: str, nth: int = 0, expected: str | None = None,
+                  twins: int | None = None) -> None:
     """Remove a widget. One already removed (in another tab, by Hermes) counts
     as removed: what was asked for is done, so it is no error.
 
@@ -142,7 +143,8 @@ def delete_widget(slug: str, widget_id: str, nth: int = 0, expected: str | None 
     an id both went at one ✕; then the first went, whichever ✕ was clicked,
     and with it what only it held (Hermes' `notes:`). So the ✕ names its
     entry: `nth` is which of those with its id it is (0 for the first, as
-    parse_widgets lists them) and `expected` its title. One that no longer
+    parse_widgets lists them), `expected` its title and `twins` how many had
+    that id: with one of two gone, the other is where it was. One that no longer
     matches (renamed, moved or removed elsewhere) is refused (STALE_WIDGET),
     and the card shows the widgets as they are now. A request without a title
     (a page from before this check) still removes a widget whose id no other
@@ -156,6 +158,8 @@ def delete_widget(slug: str, widget_id: str, nth: int = 0, expected: str | None 
         ]
         if not same_id:
             return
+        if twins is not None and twins != len(same_id):
+            raise ValueError(STALE_WIDGET)
         if expected is None:
             if len(same_id) > 1:
                 raise ValueError(STALE_WIDGET)

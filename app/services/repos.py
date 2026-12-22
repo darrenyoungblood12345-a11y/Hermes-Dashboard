@@ -28,6 +28,8 @@ from app.markdown import render_memory_markdown
 from app.services.platforms import env_value
 
 ENV_PATH = HERMES_HOME / ".env"
+# The Hermes home as the page and the fix prompt write it.
+HOME_SHOWN = "~/.hermes" if HERMES_HOME == Path.home() / ".hermes" else str(HERMES_HOME)
 TOKEN_KEY = "GITHUB_TOKEN"
 # GitHub owner and repo names: letters, digits, "-", "_" and ".".
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -130,7 +132,7 @@ def _repo_from_node(node: dict) -> dict | None:
 def fetch_owned_repos(token: str) -> list[dict]:
     """Every repo the token's account owns, most recently pushed first."""
     if not TOKEN_RE.fullmatch(token):
-        raise GitHubError(f"{TOKEN_KEY} in ~/.hermes/.env has a space or a control character in it, which a "
+        raise GitHubError(f"{TOKEN_KEY} in {HOME_SHOWN}/.env has a space or a control character in it, which a "
                           "token can't have. Retype it on one line with no spaces.")
     repos: list[dict] = []
     after = None
@@ -142,7 +144,7 @@ def fetch_owned_repos(token: str) -> list[dict]:
             except httpx.HTTPError as exc:
                 raise GitHubError(f"GitHub couldn't be reached ({type(exc).__name__}).") from None
             if response.status_code == 401:
-                raise GitHubError(f"GitHub rejected the token (401). Check {TOKEN_KEY} in ~/.hermes/.env.")
+                raise GitHubError(f"GitHub rejected the token (401). Check {TOKEN_KEY} in {HOME_SHOWN}/.env.")
             try:
                 body = response.json()
             except ValueError:
@@ -234,9 +236,10 @@ def load_scan(owner: str, name: str) -> dict | None:
         return None
     except (OSError, ValueError):
         return {"unreadable": True}
-    if not isinstance(raw, dict):
+    # An object without these is no scan: read as one, it said "no bugs".
+    if not isinstance(raw, dict) or not isinstance(raw.get("bugs"), list) or not _text(raw.get("scanned_commit"), 64):
         return {"unreadable": True}
-    bugs = [_bug(b) for b in raw.get("bugs") or [] if isinstance(b, dict)] if isinstance(raw.get("bugs"), list) else []
+    bugs = [_bug(b) for b in raw["bugs"] if isinstance(b, dict)]
     tech = raw.get("tech") if isinstance(raw.get("tech"), list) else []
     open_bugs = [b for b in bugs if b["status"] == "open"]
     commit = _text(raw.get("scanned_commit"), 64)
@@ -269,9 +272,9 @@ def fix_prompt(repo: dict, bug: dict) -> str:
     where = f" ({bug['location']})" if bug["location"] else ""
     return (
         f"Fix {named} ({bug['severity']}) in {owner}/{name}: {bug['title']}{where}. "
-        f"Full details are in ~/.hermes/repo-scans/{owner}/{name}.json. "
-        f"Use {TOKEN_KEY} from ~/.hermes/.env (never print it or put it in a remote URL). "
-        f"Clone fresh into ~/.hermes/repo-work/{owner}/{name}-{slug}, create branch hermes/fix-{slug} "
+        f"Full details are in {HOME_SHOWN}/repo-scans/{owner}/{name}.json. "
+        f"Use {TOKEN_KEY} from {HOME_SHOWN}/.env (never print it or put it in a remote URL). "
+        f"Clone fresh into {HOME_SHOWN}/repo-work/{owner}/{name}-{slug}, create branch hermes/fix-{slug} "
         f"from origin/{branch}, make the smallest correct fix, add or update a test if the repo has tests, "
         f"push the branch and open a pull request against {branch}. Never push to {branch}. "
         f"Then set fix_pr on this bug in the scan file and reply with the PR link."
@@ -330,6 +333,18 @@ def _with_scan(repo: dict, offline: bool = False) -> dict:
     return entry
 
 
+def _is_scan_of(path: Path, full_name: str) -> bool:
+    """Whether the file at `path` is the scan of `full_name`, which it names
+    itself. Hermes may keep a run's own files in a folder beside the scans
+    (runs-2026-12-20/pending.json). One that can't be parsed counts: a damaged
+    scan shows as unreadable, not as gone."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return True
+    return isinstance(raw, dict) and _text(raw.get("repo")).casefold() == full_name.casefold()
+
+
 def _scanned_repos() -> list[dict]:
     """The repos Hermes has scan files for, for when GitHub can't be asked."""
     if not listable_dir(REPO_SCANS_DIR):
@@ -337,7 +352,7 @@ def _scanned_repos() -> list[dict]:
     repos = []
     for path in sorted(REPO_SCANS_DIR.glob("*/*.json")):
         owner, name = path.parent.name, path.stem
-        if OWNER_RE.match(owner) and valid_name(name):
+        if OWNER_RE.match(owner) and valid_name(name) and _is_scan_of(path, f"{owner}/{name}"):
             repos.append({
                 "owner": owner, "name": name, "url": f"https://github.com/{owner}/{name}",
                 "description": "", "private": False, "archived": False, "fork": False,

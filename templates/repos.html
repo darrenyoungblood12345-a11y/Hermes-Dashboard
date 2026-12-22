@@ -1,4 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
-<section id="sec-repos-page" hx-get="/partials/repos-page" hx-trigger="load" class="skeleton"></section>
+{# Loaded again when "Scan now" has asked GitHub afresh or a scan has ended
+   (repos-list-changed, sent with the button's answer), unless a repo card is
+   open: that one is being read, and the note offers "Show results". #}
+<section id="sec-repos-page" hx-get="/partials/repos-page"
+         hx-trigger="load, repos-list-changed[!document.querySelector('#repos-grid .repo-card.expanded')] from:body"
+         class="skeleton"></section>
 {% endblock %}

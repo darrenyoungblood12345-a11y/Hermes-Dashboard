@@ -18,6 +18,7 @@ from app.logging_config import configure_logging
 from app.routers import (
     actions,
     actions_economics,
+    actions_repos,
     board_api,
     board_send,
     chat,
@@ -265,6 +266,7 @@ app.include_router(board_api.router)
 app.include_router(board_send.router)
 app.include_router(partials_economics.router)
 app.include_router(actions_economics.router)
+app.include_router(actions_repos.router)
 
 # A restart forgets every /export link, so the archives the last run left
 # can't be downloaded any more: they go as the dashboard starts (uvicorn

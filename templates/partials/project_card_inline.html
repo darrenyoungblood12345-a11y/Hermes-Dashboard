@@ -54,8 +54,8 @@
    apart from another expanded card's; the card is a group named by it too.
    Delete project takes out only this card (data-deletes-card): focus goes
    to the card now in its place, or after the last one to "+ New Project"
-   (static/js/project-card.js). It names the project confirmed (`expect`),
-   so one changed since isn't deleted (projects.delete_project). #}
+   (static/js/project-card.js). It names the project confirmed (`expect`)
+   and when it was shown (`shown_at`), so one changed since isn't deleted (projects.delete_project). #}
 <div class="card project-card expanded" id="proj-card-{{ project.slug }}" data-project="{{ project.slug }}"
      role="group" aria-labelledby="proj-name-{{ project.slug }}"
      x-data="{ ...modal(), wtype: 'note' }">
@@ -103,14 +103,15 @@
   <div class="widget-grid">
     {% for w in project.widgets %}
     {# Two widgets can share an id (Hermes copying one): the ✕ names which of
-       them it is, and its title (widgets.delete_widget). #}
+       them it is, how many there are, and its title (widgets.delete_widget). #}
     {% set nth = project.widgets[:loop.index0] | selectattr("id", "equalto", w.id) | list | length %}
+    {% set twins = project.widgets | selectattr("id", "equalto", w.id) | list | length %}
     <div class="mini-card widget-card">
       <div class="widget-card-head">
         <span class="widget-title">{{ w.title }}</span>
         <button class="btn widget-remove" title="Remove widget" aria-label="Remove widget '{{ w.title }}'"{{ " autofocus" if w.id == focus_widget }}
                 hx-post="/actions/projects/{{ project.slug }}/widgets/{{ w.id }}/delete"
-                hx-vals='{{ {"after": loop.nextitem.id if loop.nextitem else "", "nth": nth, "expect": w.title} | tojson }}'
+                hx-vals='{{ {"after": loop.nextitem.id if loop.nextitem else "", "nth": nth, "twins": twins, "expect": w.title} | tojson }}'
                 hx-confirm="Remove widget '{{ w.title }}'?"
                 hx-target="closest .project-card" hx-swap="outerHTML"
                 hx-sync="closest .project-card:queue all"
@@ -163,7 +164,7 @@
             aria-label="Delete project '{{ project.name }}'"
             hx-post="/actions/projects/{{ project.slug }}/delete"
             hx-confirm="Delete project '{{ project.name }}'? Its file is kept in ~/.hermes/projects/.deleted/."
-            hx-vals='{{ {"view": "page", "expect": project.name} | tojson }}'
+            hx-vals='{{ {"view": "page", "expect": project.name, "shown_at": project.shown_at} | tojson }}'
             hx-target="closest .project-card" hx-swap="outerHTML"
             hx-sync="closest .project-card:queue all"
             data-rerenders data-deletes-card>

@@ -33,6 +33,7 @@ import logging
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -40,8 +41,9 @@ from datetime import datetime
 from pathlib import Path
 
 from app import config, hermes_cli
+from app.db import StateDbUnavailable
 from app.deps import plural
-from app.services import chat, hermes_runtime, platforms, version
+from app.services import chat, chat_reads, hermes_runtime, platforms, version
 from app.services import chat_files, disk_space
 from app.services.web_chat_commands import WebChatReply, _code, _escape, _needs_chat
 
@@ -479,6 +481,11 @@ def _rollback_busy() -> WebChatReply:
                         busy=True)
 
 
+def _rollback_unreadable() -> WebChatReply:
+    return WebChatReply("## Checkpoint not restored\n\nThis chat's messages couldn't be read, so there is no telling "
+                        "which exchange a restore would remove. Nothing was restored. Try again in a moment.")
+
+
 def _restored(checkpoint: str, restore_all: bool, answer: dict) -> WebChatReply:
     """What Hermes did restoring *checkpoint* (its full hash: its number in
     the list may have changed since the question)."""
@@ -505,6 +512,30 @@ def _restored(checkpoint: str, restore_all: bool, answer: dict) -> WebChatReply:
     return WebChatReply("\n".join(lines))
 
 
+def _rollback_question(session: str, index: int, row: dict, restore_all: bool, newest: int | None,
+                       moved_on: bool = False) -> WebChatReply:
+    """Asks before restoring *row*. *newest*: the chat's last message as this
+    asks (chat_reads.newest_message), so the last exchange it says goes."""
+    what = ("overwrites every file in this chat's folder with its state then, **your own edits since "
+            "included**" if restore_all else
+            "puts back the files Hermes changed since (your own edits are kept)")
+    lines = [f"## Restore checkpoint {index}?", ""]
+    if moved_on:
+        lines.extend(["This chat has changed since you were asked, so nothing was restored yet: its last exchange "
+                      "is a different one now.", ""])
+    lines.extend([
+        _checkpoint_line(index, row),
+        "",
+        f"This {what}, and removes the last exchange from this chat.",
+    ])
+    return WebChatReply(
+        "\n".join(lines),
+        confirm=f"Restore checkpoint {index}" + (", overwriting my edits" if restore_all else ""),
+        confirm_payload={"session": session, "hash": str(row.get("hash") or ""), "all": restore_all,
+                         "newest": newest},
+    )
+
+
 async def _rollback(args: str, session_id: str, confirmed: bool, payload: dict) -> WebChatReply:
     words = args.split()
     restore_all = any(word.lower() in _ROLLBACK_ALL for word in words)
@@ -529,6 +560,12 @@ async def _rollback(args: str, session_id: str, confirmed: bool, payload: dict) 
     ref = rest[0].lower()
     if chat.chat_busy(session):
         return _rollback_busy()
+    # Read before the checkpoints: a turn that ends meanwhile makes the
+    # button ask again.
+    try:
+        newest = await asyncio.to_thread(chat_reads.newest_message, session)
+    except (StateDbUnavailable, sqlite3.Error):
+        return _rollback_unreadable()
     checkpoints, refusal = await _checkpoints(session)
     if refusal is not None:
         return refusal
@@ -544,22 +581,21 @@ async def _rollback(args: str, session_id: str, confirmed: bool, payload: dict) 
             count = len(checkpoints or [])
             return WebChatReply(f"## No checkpoint {_escape(ref)}\n\nThis chat has {count} "
                                 f"{plural(count, 'checkpoint')}: `/rollback` lists them.")
-        index, row = picked
-        what = ("overwrites every file in this chat's folder with its state then, **your own edits since "
-                "included**" if restore_all else
-                "puts back the files Hermes changed since (your own edits are kept)")
-        return WebChatReply("\n".join([
-            f"## Restore checkpoint {index}?",
-            "",
-            _checkpoint_line(index, row),
-            "",
-            f"This {what}, and removes the last exchange from this chat.",
-        ]), confirm=f"Restore checkpoint {index}" + (", overwriting my edits" if restore_all else ""),
-            confirm_payload={"session": session, "hash": str(row.get("hash") or ""), "all": restore_all})
-    if not any(str(row.get("hash") or "") == asked for row in checkpoints or []):
+        return _rollback_question(session, *picked, restore_all, newest)
+    listed = next(((i, row) for i, row in enumerate(checkpoints or [], 1) if str(row.get("hash") or "") == asked),
+                  None)
+    if listed is None:
         return WebChatReply(f"## Checkpoint not restored\n\nThe checkpoint you confirmed ({_code(asked[:7])}) isn't "
                             "in this chat's list any more, so nothing was restored. `/rollback` lists the ones "
                             "there are now.")
+    # Hermes removes the chat's last exchange, whichever that is: after a turn
+    # since the question it would be one the user was never asked about.
+    try:
+        newest = await asyncio.to_thread(chat_reads.newest_message, session)
+    except (StateDbUnavailable, sqlite3.Error):
+        return _rollback_unreadable()
+    if "newest" not in payload or payload["newest"] != newest:
+        return _rollback_question(session, *listed, restore_all, newest, moved_on=True)
     result = await hermes_runtime.run_helper(
         "rollback", [session, "restore", asked, *(["--all"] if restore_all else [])], timeout=360,
     )
@@ -575,6 +611,12 @@ async def _rollback(args: str, session_id: str, confirmed: bool, payload: dict) 
 # How long a started `hermes update --yes` gets to fail at once.
 UPDATE_FAIL_FAST_S = 10
 PLAN_LINES_SHOWN = 40
+UPDATE_RUNNING = ("## Not updating again\n\nAn update is already running. The Version card shows the new version when it's "
+                  "done.")
+# Whether a `hermes update` started here still runs. Taken on the event loop,
+# so of two confirmations only one starts; given back by the thread that sees
+# the update end. A dashboard restart forgets it.
+_update_running = False
 
 
 def _update_plan() -> str:
@@ -585,7 +627,23 @@ def _update_plan() -> str:
         return f"(the update plan couldn't be read: {exc})"
 
 
+def _start_update() -> str | None:
+    """Start the update _update took _update_running for, in a worker thread.
+    One left running (None) holds it until _update_ended."""
+    global _update_running
+    output = ""
+    try:
+        output = hermes_cli.start_hermes("update", "--yes", wait_s=UPDATE_FAIL_FAST_S, on_exit=_update_ended)
+        return output
+    finally:
+        if output is not None:
+            _update_running = False
+
+
 def _update_ended(error: str | None) -> None:
+    """The update _start_update left running has ended (the reaper's thread)."""
+    global _update_running
+    _update_running = False
     version.get_version_info.cache_clear()
     if error is None:
         logger.info("hermes update finished")
@@ -612,14 +670,18 @@ async def _update(args: str, session_id: str, confirmed: bool, payload: dict) ->
     if args:
         return WebChatReply("## `/update`\n\nUsage: `/update` (no arguments). It checks first and asks before "
                             "updating.")
+    global _update_running
+    if _update_running:
+        return WebChatReply(UPDATE_RUNNING)
     if confirmed:
         turns = chat.chat_turns_in_flight()
         if turns:
             return _turns_in_flight_reply(turns)
+        _update_running = True
         try:
-            output = await asyncio.to_thread(
-                hermes_cli.start_hermes, "update", "--yes", wait_s=UPDATE_FAIL_FAST_S, on_exit=_update_ended,
-            )
+            # Shielded: a request dropped here must not keep the thread that
+            # gives _update_running back from running.
+            output = await asyncio.shield(asyncio.to_thread(_start_update))
         except RuntimeError as exc:
             return WebChatReply(f"## Update failed\n\n{_fence(hermes_cli.output_tail(str(exc), 800))}")
         if output is not None:
@@ -985,18 +1047,21 @@ async def _export(args: str, session_id: str, confirmed: bool, payload: dict) ->
     if len(words) > 1 or words[0].startswith("-"):
         return WebChatReply("## `/export`\n\nHere `/export` takes one word, `profile` or a profile's name: the "
                             f"archive downloads in your browser, so there's no `-o`.\n\n{EXPORT_USAGE}")
-    name = _profile_name(words[0])
+    # A confirmed export is of the profile its question named: "profile" may
+    # name another one by now. A confirmation that carries none asks again.
+    asked = str(payload.get("profile") or "") if confirmed else ""
+    name = _profile_name(asked or words[0])
     if name is None:
-        return WebChatReply(f"## No profile {_code(words[0])}\n\nHermes has no profile by that name. `/export "
-                            "profile` exports this Hermes's own.")
-    if not confirmed:
+        return WebChatReply(f"## No profile {_code(asked or words[0])}\n\nHermes has no profile by that name. "
+                            "`/export profile` exports this Hermes's own.")
+    if name != asked:
         return WebChatReply("\n".join([
             f"## Export the {_code(name)} profile?",
             "",
             "Hermes packs it into a `.tar.gz`: its config, memories, skills and sessions, with credential files "
             "left out and secrets it recognises scrubbed. Read it through before you share it. The download "
             f"stays available for {EXPORT_KEEP_S // 60} minutes. A big profile takes a while.",
-        ]), confirm=f"Export the {name} profile")
+        ]), confirm=f"Export the {name} profile", confirm_payload={"profile": name})
     _prune_exports(time.time())
     try:
         archive, filename = await asyncio.to_thread(_export_profile, name)

@@ -49,6 +49,9 @@ SESSION_TYPES = ("conversation", "cron_run", "background")
 # Hermes named a cron run's session cron_<job id>_<start as YYYYMMDD_HHMMSS>
 # until the gateway ran cron; since, its admission names the job (cron_run_sql).
 CRON_SESSION_ID_RE = re.compile(r"^cron_([0-9a-f]{8,16})_")
+# How long before its output file was written a cron run may have started:
+# three days, for one that runs longer than a day.
+CRON_RUN_MAX_SECONDS = 3 * 86_400
 
 
 def _iso(epoch: float) -> str:
@@ -112,11 +115,15 @@ def _session_event(row: dict) -> dict:
         "detail": f"{surface} · {row['message_count']} messages · {row['model'] or 'unknown model'}",
     }
     if row["type"] == "cron_run":
-        job = CRON_SESSION_ID_RE.match(row["id"])
-        job_id = job.group(1) if job else cron_run_job(row.get("cron_request_id"), row.get("cron_policy_job"))
         # _name_cron_runs swaps in the job's name when the CLI knows it.
-        fields.update(title=f"Cron run — {row['title']}"[:90], job_id=job_id or None)
+        fields.update(title=f"Cron run — {row['title']}"[:90], job_id=_cron_job_id(row) or None)
     return _event(row["started_at"], **fields)
+
+
+def _cron_job_id(row: dict) -> str:
+    """The job a cron run's session row is of, "" when nothing names it."""
+    job = CRON_SESSION_ID_RE.match(row["id"])
+    return job.group(1) if job else cron_run_job(row.get("cron_request_id"), row.get("cron_policy_job"))
 
 
 def _session_type_sql() -> str:
@@ -160,17 +167,35 @@ def _session_rows(limit: int, position: tuple[float, str] | None, session_types:
     )
 
 
-def _cron_session_starts(events: list[dict]) -> dict[str, list[float]]:
+def _cron_session_starts(since: float) -> dict[str, list[float]]:
+    """When each job's sessions started, from `since` on: all of those the
+    feed lists as cron runs (_session_rows' filters), on whichever page. From
+    the page's own sessions, a run with more sessions started after it than a
+    page holds was listed twice. {} when state.db can't be read."""
+    try:
+        rows = query_state_db(
+            f"""
+            SELECT id, started_at, {cron_run_sql()} FROM sessions
+            WHERE started_at >= ? AND {visible_sessions_sql()} AND {_session_type_sql()} = 'cron_run'
+              AND NOT {continuation_segment_sql()}
+            ORDER BY started_at
+            """,
+            (since,),
+        )
+    except StateDbUnavailable:
+        return {}
+    except sqlite3.Error as e:
+        logger.warning("Couldn't read the cron runs' sessions from state.db: %s: %s", type(e).__name__, e)
+        return {}
     starts = defaultdict(list)
-    for event in events:
-        if event.get("job_id"):
-            starts[event["job_id"]].append(event["epoch"])
-    return {job_id: sorted(epochs) for job_id, epochs in starts.items()}
+    for row in rows:
+        starts[_cron_job_id(row)].append(row["started_at"])
+    return starts
 
 
 def _cron_events(
     limit: int, position: tuple[float, str] | None = None,
-    session_starts: dict[str, list[float]] | None = None, by_day: bool = False,
+    match_sessions: bool = True, by_day: bool = False,
 ) -> list[dict]:
     """One event per run output, except runs already listed as their session:
     the newest `limit` of them before the paging cursor `position`. With
@@ -179,6 +204,7 @@ def _cron_events(
     An agent job's run is also a cron session, and its output file is written
     when the run ends: an output is that session's run when the job started a
     session since its previous output. Script-only jobs have no sessions.
+    Without `match_sessions` every output is an event.
     """
     try:
         job_dirs = [path for path in path_for(CRON_OUTPUT_DIR, "cron", "output").iterdir() if path.is_dir()]
@@ -188,17 +214,22 @@ def _cron_events(
         # Unreadable, or replaced mid-scan: still show sessions and file changes.
         logger.warning("Couldn't list cron run outputs: %s", e)
         return []
-    session_starts = session_starts or {}
+    files = {job_dir.name: sorted((mtime, f.name) for mtime, f in _with_mtimes(job_dir.glob("*.md")))
+             for job_dir in job_dirs}
+    oldest = min((stamped[0][0] for stamped in files.values() if stamped), default=None)
+    session_starts = {}
+    if match_sessions and oldest is not None:
+        session_starts = _cron_session_starts(oldest - CRON_RUN_MAX_SECONDS)
     prefix = _id_prefix()
     outputs = []
-    for job_dir in job_dirs:
-        starts = session_starts.get(job_dir.name, [])
+    for job_id, stamped in files.items():
+        starts = session_starts.get(job_id, [])
         previous = float("-inf")
-        for mtime, filename in sorted((mtime, f.name) for mtime, f in _with_mtimes(job_dir.glob("*.md"))):
+        for mtime, filename in stamped:
             has_session = bisect_right(starts, mtime) > bisect_right(starts, previous)
             previous = mtime
             if not has_session:
-                outputs.append((mtime, f"{prefix}cron-{job_dir.name}-{filename}", job_dir.name, filename))
+                outputs.append((mtime, f"{prefix}cron-{job_id}-{filename}", job_id, filename))
     rows = _day_rows(outputs) if by_day else [(*output, 1, output[3]) for output in outputs]
     # The whole cursor, before the cap and in the feed's order (time, then
     # id), as for sessions (_session_rows). A day's row is placed by its
@@ -431,6 +462,10 @@ def _agent_events(position: tuple[float, str] | None, wanted: set[str] | None) -
         sessions, sessions_error = [], str(e)[:200]
     # The All feed has a script job's runs of a day as one row; the Cron feed
     # lists each.
-    cron_runs = _cron_events(limit=100, position=position, session_starts=_cron_session_starts(sessions),
-                             by_day=wanted is None)
+    cron_runs = _cron_events(
+        limit=100, position=position, by_day=wanted is None,
+        # Not for a feed that drops the cron runs, nor again from a state.db
+        # that just couldn't be read.
+        match_sessions=sessions_error is None and (wanted is None or "cron_run" in wanted),
+    )
     return sessions + cron_runs + _file_change_events() + _project_deletion_events(), sessions_error

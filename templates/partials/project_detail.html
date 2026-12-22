@@ -44,11 +44,11 @@
          data-project-chat-link="true">
         Chat about this project
       </a>
-      {# `expect` is the project confirmed: one changed since (made again
-         under this slug, renamed) isn't deleted (projects.delete_project). #}
+      {# `expect` is the project confirmed and `shown_at` when it was shown:
+         one changed since (made again under this slug, renamed) isn't deleted (projects.delete_project). #}
       <button class="btn btn-danger" style="margin-left: auto;"
               hx-post="/actions/projects/{{ project.slug }}/delete"
-              hx-vals='{{ {"scope": scope, "expect": project.name} | tojson }}'
+              hx-vals='{{ {"scope": scope, "expect": project.name, "shown_at": project.shown_at} | tojson }}'
               hx-confirm="Delete project '{{ project.name }}'? Its file is kept in ~/.hermes/projects/.deleted/."
               hx-target="{{ '#sec-projects-full' if scope == 'full' else '#sec-projects' }}" hx-swap="innerHTML"
               hx-sync="closest .modal-backdrop:queue all"

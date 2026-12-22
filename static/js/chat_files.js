@@ -15,6 +15,8 @@
   var UNITS = ["KB", "MB", "GB", "TB", "PB"];
 
   // Each: {key, file, name, size, id, offset, sent, state, error, xhr, retries, timer}.
+  // One put back by an /undo is `restored`: its message was sent with it.
+  // One named in a send that has no answer yet is `sending`.
   // state: queued | uploading | waiting (to retry) | done | failed.
   var uploads = [];
   var nextKey = 1;
@@ -76,6 +78,8 @@
     remove.setAttribute("type", "button");
     remove.setAttribute("aria-label", "Remove " + upload.name);
     remove.setAttribute("data-upload-remove", String(upload.key));
+    // Hermes may be about to read it: not while its message is on its way.
+    remove.disabled = !!upload.sending;
     node.appendChild(remove);
     if (isBusy(upload)) {
       var track = el("div", "progress-track chat-upload-progress");
@@ -256,6 +260,24 @@
     pump();
   }
 
+  // The files of a message an /undo took out ({id, name, size}; no id: the
+  // dashboard has it no more), as finished uploads for the next message.
+  function restore(files) {
+    var missing = [];
+    files.forEach(function (file) {
+      if (!file.id) {
+        missing.push(file.name);
+        return;
+      }
+      if (uploads.some(function (u) { return u.id === file.id; })) return;
+      uploads.push({
+        key: nextKey++, file: null, name: file.name, size: file.size, id: file.id, offset: file.size, sent: file.size,
+        state: "done", error: "", xhr: null, retries: 0, timer: null, restored: true,
+      });
+    });
+    say(missing.length ? "No longer on the dashboard, so attach again if needed: " + missing.join(", ") + "." : "");
+  }
+
   function find(key) {
     for (var i = 0; i < uploads.length; i++) if (String(uploads[i].key) === String(key)) return uploads[i];
     return null;
@@ -289,7 +311,8 @@
     var remove = closest(event.target, "[data-upload-remove]");
     if (remove) {
       var gone = find(remove.getAttribute("data-upload-remove"));
-      if (gone) drop(gone, false);
+      // The chat's history may name a restored file: it stays on the dashboard.
+      if (gone && !gone.sending) drop(gone, !!gone.restored);
       return;
     }
     var again = closest(event.target, "[data-upload-retry]");
@@ -380,16 +403,47 @@
     } else if (anyFailed()) {
       event.preventDefault();
       say("A file didn't upload: retry it or remove it, then send.");
+    } else if (!event.defaultPrevented) {
+      var ids = sentIds(detail);
+      markSending(ids, true);
+      // However it ends. When its page was left meanwhile (hx-boost), no
+      // htmx event about it reaches the body.
+      var xhr = detail.xhr;
+      if (xhr) xhr.addEventListener("loadend", function () { settleFiles(ids, xhr.status >= 200 && xhr.status < 400); });
     }
   });
 
+  // Whether an ended request was a send: htmx names an element of the page
+  // shown now (detail.elt) when the form it was sent from is gone.
+  function wasSend(detail) {
+    return [detail.elt, detail.requestConfig && detail.requestConfig.elt].some(function (elt) {
+      return !!(elt && elt.matches && elt.matches("form.chat-input"));
+    });
+  }
+
+  function sentIds(detail) {
+    return (detail.requestConfig && detail.requestConfig.parameters && detail.requestConfig.parameters.attachment) || [];
+  }
+
+  function markSending(ids, sending) {
+    if (!ids.length) return;
+    uploads.forEach(function (u) { if (ids.indexOf(u.id) >= 0) u.sending = sending; });
+    render();
+  }
+
   // The files a send took are the message's now; a refused send keeps them.
+  function settleFiles(ids, taken) {
+    markSending(ids, false);
+    if (taken) uploads.filter(function (u) { return ids.indexOf(u.id) >= 0; }).forEach(function (u) { drop(u, true); });
+  }
+
   document.body.addEventListener("htmx:afterRequest", function (event) {
     var detail = event.detail || {};
-    if (!detail.elt || !detail.elt.matches || !detail.elt.matches("form.chat-input") || !detail.successful) return;
-    var sent = (detail.requestConfig && detail.requestConfig.parameters && detail.requestConfig.parameters.attachment) || [];
-    if (!sent.length) return;
-    uploads.filter(function (u) { return sent.indexOf(u.id) >= 0; }).forEach(function (u) { drop(u, true); });
+    if (!wasSend(detail)) return;
+    var sent = sentIds(detail);
+    settleFiles(sent, !!detail.successful);
+    // What a note said about the message is over with it.
+    if (detail.successful && !sent.length && note && !uploads.length) say("");
   });
 
   // hx-boost swaps the page under this script: show the tray again.
@@ -429,9 +483,10 @@
     }).catch(function () { return NO_CLIPBOARD; });
   }
 
-  // For tests and the console, and chat.js (/paste).
+  // For tests and the console, and chat.js (/paste, /undo).
   window.HermesChatFiles = {
     add: add,
+    restore: restore,
     pasteFromClipboard: pasteFromClipboard,
     uploads: function () { return uploads; },
     humanSize: humanSize,

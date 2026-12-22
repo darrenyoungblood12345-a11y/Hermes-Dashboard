@@ -1,7 +1,7 @@
 {# A repo's Overview: what Hermes wrote about it at its last scan. #}
 {% set scan = repo.scan %}
 {% if scan and scan.unreadable %}
-<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: ~/.hermes/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
+<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: {{ repos_home() }}/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
 {% elif scan %}
 <div class="markdown-body repo-description">
   {% if scan.description_html %}{{ scan.description_html | safe }}{% elif scan.summary %}<p>{{ scan.summary }}</p>{% else %}<p class="muted">Hermes left no description.</p>{% endif %}

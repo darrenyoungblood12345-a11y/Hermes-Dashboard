@@ -15,9 +15,10 @@ from app.modules.status import actions as status_actions
 from app.modules.tasks import actions as tasks_actions
 
 # Other code imports these from here: web chat's /cron
-# (services/slash_commands.py), and the Board's send and the Economics tab's
-# actions (board_send.py, actions_economics.py).
-from app.modules.tasks.actions import perform_cron_action  # noqa: F401
+# (services/slash_commands.py), the Board's send and the Economics tab's
+# actions (board_send.py, actions_economics.py), and the Repos tab's "Scan
+# now" (actions_repos.py).
+from app.modules.tasks.actions import perform_cron_action, run_cron_job  # noqa: F401
 from app.routers._shared import _form_error  # noqa: F401
 
 # Each section's router has the /actions prefix itself, so this one adds none.

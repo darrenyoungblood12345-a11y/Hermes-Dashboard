@@ -38,7 +38,7 @@ def _raw_file(path: Path) -> dict:
     YAML groups (load() has said why in its problems)."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+    except (OSError, yaml.YAMLError, ValueError, RecursionError, AttributeError, LookupError):
         return {}
     return data if isinstance(data, dict) else {}
 

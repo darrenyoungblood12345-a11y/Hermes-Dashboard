@@ -84,9 +84,11 @@ def board_card_send(request: Request, card_id: int):
     return _send_step(request, card_id)
 
 
-def _send_step(request: Request, card_id: int, notice: str = ""):
+def _send_step(request: Request, card_id: int, notice: str = "", target_id: str = "", note: str = ""):
     """The card's Send step; *notice*, a line said above its form (Check
-    again found the earlier send never started)."""
+    again found the earlier send never started, or the card changed while
+    the form was open: then *target_id* and *note* are what the user had
+    picked and typed in it)."""
     peer = send_targets.peer_of(request)
     try:
         card = board.present(board.get_card(card_id), detail=True)
@@ -101,6 +103,8 @@ def _send_step(request: Request, card_id: int, notice: str = ""):
     listed = send_targets.targets(peer)
     rows = [_row(target) for target in listed]
     selected = send_targets.default_target_id(card, peer)
+    if any(row["id"] == target_id and row["available"] for row in rows):
+        selected = target_id
     return templates.TemplateResponse(request, "partials/board_card_send.html", {
         "card": card,
         "targets": rows,
@@ -108,10 +112,12 @@ def _send_step(request: Request, card_id: int, notice: str = ""):
         "selected_name": next((row["name"] for row in rows if row["id"] == selected), ""),
         "send_key": card_send.new_send_key(),
         "revision": card["revision"],
+        # Where the card stands, as the form shows it: one that moved or was commented on meanwhile is refused.
+        "seen": board.seen_state(card),
         # What each choice resolves to now: a send to one that changed meanwhile is refused.
         "offered": card_send.offered(listed),
         "preview": _preview(card_id, selected, peer, str(request.base_url)),
-        "note": "",
+        "note": note,
         "note_chars": card_send.NOTE_CHARS,
         "operator_needed": _operator_needed(request),
         "notice": notice,
@@ -170,7 +176,8 @@ def _refused(request: Request, card_id: int) -> Response | None:
 
 @router.post("/actions/board/cards/{card_id}/send")
 async def board_card_send_action(request: Request, card_id: int, target: str = Form(""), note: str = Form(""),
-                                 send_key: str = Form(""), revision: str = Form(""), offered: str = Form("")):
+                                 send_key: str = Form(""), revision: str = Form(""), offered: str = Form(""),
+                                 seen: str = Form("")):
     # It starts an agent, so the operator's only.
     refused = _refused(request, card_id)
     if refused is not None:
@@ -182,9 +189,12 @@ async def board_card_send_action(request: Request, card_id: int, target: str = F
     try:
         result = await card_send.send_card(card_id=card_id, target_id=target, note=note, send_key=send_key,
                                            revision=_revision(revision), peer=peer,
-                                           base_url=str(request.base_url), offered=offered)
+                                           base_url=str(request.base_url), offered=offered, seen=seen.strip())
     except board.CardNotFound:
         return render_card_gone(request)
+    except card_send.SendStale as error:
+        # The form shows the card as it no longer is: the step opens afresh, the agent picked and the message kept.
+        return _send_step(request, card_id, notice=str(error), target_id=target, note=note)
     except card_send.SendRefused as error:
         # Said in the form's .form-error: the agent picked and the message stay.
         return actions._form_error(request, str(error))

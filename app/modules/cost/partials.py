@@ -26,8 +26,11 @@ def cost(request: Request, period: str = "day"):
         # A mirror agent's copy that is due is pulled on a thread: the card
         # shows the copy it has, and the next poll the new one.
         agent_sync.ensure_all_fresh()
+        # First, and kept for the error branch: the Claude Cloud, Claude Pro
+        # and Codex cards read dashboard.db, and show without Hermes's state.db.
+        context["plans"] = get_plan_cards(period)
         return templates.TemplateResponse(request, "partials/cost.html", {
-            **context, "summary": get_cost_summary(period), "plans": get_plan_cards(period),
+            **context, "summary": get_cost_summary(period),
         })
     except Exception as exc:
         # The card keeps its period buttons and its 45 s poll around the error,
@@ -35,4 +38,11 @@ def cost(request: Request, period: str = "day"):
         # error card replaced both, and the card stayed broken until a reload.
         logger.exception("Cost card: couldn't load usage for period=%s", period)
         context["error"] = section_error_message(exc)
+    if "plans" in context:
+        try:
+            return templates.TemplateResponse(request, "partials/cost.html", context)
+        except Exception:
+            # A plan card the template can't render: the error alone.
+            logger.exception("Cost card: couldn't render the plan cards for period=%s", period)
+            del context["plans"]
     return templates.TemplateResponse(request, "partials/cost.html", context)

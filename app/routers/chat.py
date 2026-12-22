@@ -1,11 +1,13 @@
 """Live chat routes: send (HTMX fragment) + stream (SSE)."""
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import re
 import time
 from functools import partial
+from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -50,6 +52,7 @@ from app.services.chat import (
     stopped_turn_note,
 )
 from app.services import chat_files, chat_reads
+from app.services.autosend import is_handoff_text
 from app.services.chat_permissions import permission_broker
 from app.services.daily_actions import (
     handoff_token,
@@ -272,6 +275,21 @@ def _chat_has_session(session_id: str, pending_job: str) -> bool:
     return bool(session_id) or chat_busy(session_id, pending_job) or bool(chat_queue_key(session_id, pending_job))
 
 
+# The sends that named themselves (`submission_id`), by that name, so one sent
+# again because its answer was lost does not run twice. In memory, as the runs
+# are: a send is forgotten JOB_TTL_S after its answer, but never before its
+# run is, and a refused or failed one at once.
+_submissions: dict[str, dict] = {}
+SUBMISSION_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
+
+
+def _prune_submissions() -> None:
+    cutoff = time.monotonic() - JOB_TTL_S
+    for name, sent in list(_submissions.items()):
+        if sent["answered"] is not None and sent["answered"] < cutoff and get_job(sent["job_id"]) is None:
+            del _submissions[name]
+
+
 @router.post("/chat/send")
 async def chat_send(
     request: Request,
@@ -282,6 +300,58 @@ async def chat_send(
     daily_action: str = Form(""),
     confirm: str = Form(""),
     attachment: list[str] = Form([]),
+    submission_id: Annotated[str, Form()] = "",
+):
+    """Take a message, once: a repeat of a named send gets the first one's
+    answer (its run, or that it became a steer), waiting for it if need be."""
+    message = (request, text, session_id, project, pending_job, daily_action, confirm, attachment)
+    if not SUBMISSION_ID.fullmatch(submission_id):
+        return await _send_message(*message)
+    _prune_submissions()
+    sent = _submissions.get(submission_id)
+    if sent is None:
+        # Kept before anything is awaited, and in a task of its own: the
+        # message is admitted also when its connection drops meanwhile.
+        sent = _submissions[submission_id] = {"answered": None, "job_id": "", "waiting": 0}
+        sent["task"] = asyncio.create_task(_send_named(submission_id, sent, message))
+        sent["task"].add_done_callback(partial(_log_unheard_failure, sent))
+    sent["waiting"] += 1
+    try:
+        answer = await asyncio.shield(sent["task"])
+    finally:
+        sent["waiting"] -= 1
+    # A copy: the middleware may write to the headers of the one it sends.
+    copy = Response(answer.body, status_code=answer.status_code)
+    copy.raw_headers = list(answer.raw_headers)
+    return copy
+
+
+def _log_unheard_failure(sent: dict, task: asyncio.Task) -> None:
+    """Log a named send's exception when no request waits for it any more
+    (its connection dropped): nothing else would say it failed."""
+    if not sent["waiting"] and not task.cancelled() and task.exception() is not None:
+        logger.exception("A chat send failed after its connection dropped", exc_info=task.exception())
+
+
+async def _send_named(submission_id: str, sent: dict, message: tuple) -> Response:
+    """_send_message for a named send: what it took is remembered, and one it
+    did not take is forgotten, so it can be sent again."""
+    taken = False
+    try:
+        answer = await _send_message(*message)
+        taken = answer.status_code == 200
+        return answer
+    finally:
+        if taken:
+            sent["answered"] = time.monotonic()
+            sent["job_id"] = getattr(answer, "context", {}).get("job_id") or ""
+        else:
+            _submissions.pop(submission_id, None)
+
+
+async def _send_message(
+    request: Request, text: str, session_id: str, project: str, pending_job: str,
+    daily_action: str, confirm: str, attachment: list[str],
 ):
     typed_text = text.strip()
     upload_ids = [upload_id.strip() for upload_id in attachment if upload_id.strip()]
@@ -299,6 +369,14 @@ async def chat_send(
     # The files a message carries are named after its text, for Hermes and
     # for every later bubble of it (a queued, retried or reopened turn's).
     visible_text = chat_files.with_attachments(typed_text, attachments)
+    # A Daily Overview "Do it" hand-off: the suggestion counts as done only
+    # once this turn completes. Only its own prompt is the hand-off (autosend's
+    # rule): other text in its chat (a starter, the prompt edited) goes as a
+    # plain message, neither marks nor spends the suggestion, and leaves the
+    # token in the form for the prompt.
+    handoff = await asyncio.to_thread(resolve_handoff, daily_action) if daily_action else None
+    if handoff is not None and not is_handoff_text(typed_text, handoff[2]):
+        handoff, daily_action = None, ""
     parsed_command = None
     command_result = None
     policy = None
@@ -385,9 +463,6 @@ async def chat_send(
         project_context = await asyncio.to_thread(get_project_chat_context, project) if project else None
         # A message (never a command) ends with how Hermes hands a file back.
         model_text = chat_files.with_file_note(apply_project_chat_context(visible_text, project_context))
-    # A Daily Overview "Do it" hand-off: the suggestion counts as done only
-    # once this turn completes.
-    handoff = await asyncio.to_thread(resolve_handoff, daily_action) if daily_action else None
     handoff_key = handoff_token(*handoff) if handoff is not None else ""
     # A suggestion runs once. A refused hand-off spends its token and takes
     # its prompt out of the chat box, so this chat's next message goes out as
@@ -798,11 +873,17 @@ def _reply_html(job_state: dict) -> str:
         if any(event.get("event") == "tool_start" for event in job_state.get("events") or []):
             return ""
         text = "(empty response)"
-    # A command whose answer came from the model (/plan, /retry, ...) is not.
-    if job_state.get("hermes_reply") or (job_state.get("plain_text") and not job_state.get("model_output")):
-        return render_hermes_markdown(text)
-    # A file Hermes handed over (MEDIA:/path) is a card with a Download link.
-    return chat_files.render_reply(text, render_chat_markdown)
+    try:
+        # A command whose answer came from the model (/plan, /retry, ...) is not.
+        if job_state.get("hermes_reply") or (job_state.get("plain_text") and not job_state.get("model_output")):
+            return render_hermes_markdown(text)
+        # A file Hermes handed over (MEDIA:/path) is a card with a Download link.
+        return chat_files.render_reply(text, render_chat_markdown)
+    except Exception:
+        # The run is over whatever its answer looks like: the stream must
+        # still end, or the browser reconnects to the same failure for good.
+        logger.exception("A finished reply could not be rendered; it is shown as plain text")
+        return "<p>" + html.escape(text.strip()).replace("\n", "<br>\n") + "</p>"
 
 
 async def _finished_reply_html(job_state: dict) -> str:
@@ -826,13 +907,29 @@ _UNDO_REPLY = re.compile(r"\AUndid \d+ turns? \(\d+ message\(s\)\)\.[ \t]*\nRemo
 
 def _undo_fill(job_state: dict) -> dict:
     """{"fill": the message an /undo took out}, which chat.js puts back in the
-    chat box, as Hermes's own apps do; {} for any other turn."""
+    chat box, as Hermes's own apps do; {} for any other turn. "files" are the
+    ones sent with it, to attach again: {id, name, size}, with no id for one
+    the dashboard has no more."""
     if command_of(job_state.get("text_in") or "") != "/undo" or job_state.get("error"):
         return {}
     reply = "".join(job_state.get("chunks") or []).strip()
     found = _UNDO_REPLY.match(reply)
     removed = visible_chat_text(found.group(1)).strip() if found else ""
-    return {"fill": removed} if removed else {}
+    try:
+        files = chat_files.split_user_message(found.group(1))[1] if found else []
+    except Exception:
+        # The turn's done must go out all the same, or chat.js reconnects forever.
+        logger.exception("Couldn't look up the files of an undone message")
+        files = []
+    if not files:
+        return {"fill": removed} if removed else {}
+    return {"fill": removed, "files": [{key: file[key] for key in ("id", "name", "size")} for file in files]}
+
+
+def _seen_up_to(job_state: dict) -> dict:
+    """{"seen_at": when the turn ended}: with its reply on screen the chat is
+    read up to then (chat_session_seen)."""
+    return {"seen_at": job_state["finished_at"]} if job_state.get("finished_at") else {}
 
 
 def _sse(event: str | None, payload, event_id: int | None = None) -> str:
@@ -933,7 +1030,7 @@ async def chat_stream(request: Request, job: str):
             if cursor < terminal_id:
                 yield _sse(
                     "stopped",
-                    {"session_id": job_state["session_id"], **stopped_turn_note(job_state)},
+                    {"session_id": job_state["session_id"], **stopped_turn_note(job_state), **_seen_up_to(job_state)},
                     terminal_id,
                 )
             return
@@ -950,7 +1047,8 @@ async def chat_stream(request: Request, job: str):
             cursor = terminal_id
         done_id = terminal_id + 1
         if cursor < done_id:
-            done = {"session_id": job_state["session_id"], **_undo_fill(job_state)}
+            undone = await asyncio.to_thread(_undo_fill, job_state)  # looks its files up on disk
+            done = {"session_id": job_state["session_id"], **undone, **_seen_up_to(job_state)}
             if job_state.get("usage"):
                 done["usage"] = job_state["usage"]  # the turn's token counts
             if job_state.get("owner_end"):
@@ -1162,15 +1260,19 @@ def _is_view_only(session_id: str, source: str | None) -> bool:
 
 
 @router.post("/chat/sessions/{session_id}/seen")
-async def chat_session_seen(session_id: str):
-    """The user has looked at this chat's latest replies: chat.js says so
-    once its history is on screen, a run on screen ends, or the tab is shown
-    again. From then on the chat is tracked for unread replies, unless it is
+async def chat_session_seen(
+    session_id: str, at: Annotated[float | None, Form(gt=0, allow_inf_nan=False)] = None,
+):
+    """The user has looked at this chat's replies up to *at*, the server's
+    time of what is on screen (now, without one): chat.js says so once its
+    history is on screen, a run on screen ends, or the tab is shown again.
+    From then on the chat is tracked for unread replies, unless it is
     view only: those never light up, so it is refused."""
     source = await asyncio.to_thread(get_session_source, session_id)
     if _is_view_only(session_id, source):
         return Response(status_code=409)
-    await asyncio.to_thread(chat_reads.mark_seen, session_id)
+    now = time.time()
+    await asyncio.to_thread(chat_reads.mark_seen, session_id, now if at is None else min(at, now))
     return Response(status_code=204)
 
 
@@ -1218,6 +1320,8 @@ async def chat_session_history(request: Request, session_id: str, agent: str = "
     viewed = agents.get_agent(agent)
     if viewed.is_mirror:
         return await _mirror_chat_history(request, viewed, session_id)
+    # Taken before anything is read: a reply stored from here on may not show.
+    seen_at = time.time()
     # Hermes can't continue a messaging platform's session, nor one its
     # gateway refused to resume, so show its history view-only and let the
     # next message start a new chat.
@@ -1282,6 +1386,7 @@ async def chat_session_history(request: Request, session_id: str, agent: str = "
         "session_id": "" if view_only else session_id,
         "view_only_source": (await asyncio.to_thread(get_session_label, session_id, source)) if view_only else "",
         "viewed_session_id": session_id,
+        "seen_at": seen_at,
         "live_turns": live_turns,
         # Turns Hermes started itself that are over: the history above has
         # them, so chat.js doesn't add them again (pollSessionStates).

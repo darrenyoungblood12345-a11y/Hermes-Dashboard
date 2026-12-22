@@ -119,7 +119,7 @@ def project_save_from_chat(request: Request, session_id: str = Form("")):
 @router.post("/projects/{slug}/delete")
 def project_delete(
     request: Request, slug: str, view: str = Form("modal"), scope: str = Form("full"),
-    expect: str | None = Form(None),
+    expect: str | None = Form(None), shown_at: float | None = Form(None),
 ):
     from app.routers.partials_projects import render_project_removed
     from app.services.projects import delete_project, list_projects
@@ -135,10 +135,11 @@ def project_delete(
         None,
     )
     # `expect` is the name of the project the user confirmed the delete for
-    # (the card's and the modal's Delete send it): one changed since isn't
-    # deleted. A page from before it was sent still deletes, see delete_project.
+    # (the card's and the modal's Delete send it) and `shown_at` when it was
+    # shown: one changed, or deleted and made again, since isn't deleted. A
+    # page from before they were sent still deletes, see delete_project.
     try:
-        delete_project(slug, expected=expect)
+        delete_project(slug, expected=expect, shown_at=shown_at)
         error = None
     except ValueError as e:
         error = str(e)
@@ -166,6 +167,7 @@ def project_task_toggle(
     index: int = Form(...),
     done: str = Form("false"),
     expect: str | None = Form(None),
+    twins: int | None = Form(None),
     view: str = Form("modal"),
     scope: str = Form("full"),
 ):
@@ -174,9 +176,10 @@ def project_task_toggle(
     # `done` is the box's own value, sent only while it is checked, so it is
     # the state the user left it in when the (maybe queued) request went out.
     # `expect` is the task text the box showed (as for rename and remove), so a
-    # stale index can't tick whichever task moved into its place.
+    # stale index can't tick whichever task moved into its place, and `twins`
+    # how many tasks had that text, so it can't tick a twin that did.
     try:
-        toggle_task(slug, section, index, done == "true", expected=expect)
+        toggle_task(slug, section, index, done == "true", expected=expect, twins=twins)
         error = None
     except ValueError as e:
         error = str(e)
@@ -295,7 +298,8 @@ def _render_project_tasks_view(
 # The task editor. The card and the modal post these from their task lists,
 # which target the whole card / modal (outerHTML): adding, renaming or removing
 # a task renumbers the rows after it. `expect` is the task text the user saw,
-# so a list edited elsewhere meanwhile can't rename or remove a different task.
+# and `twins` how many of the section had it, so a list edited elsewhere
+# meanwhile can't rename or remove a different task.
 
 
 @router.post("/projects/{slug}/tasks/add")
@@ -325,13 +329,14 @@ def project_task_rename(
     index: int = Form(...),
     text: str = Form(""),
     expect: str | None = Form(None),
+    twins: int | None = Form(None),
     view: str = Form("modal"),
     scope: str = Form("full"),
 ):
     from app.services.projects import rename_task
 
     try:
-        rename_task(slug, section, index, text, expected=expect)
+        rename_task(slug, section, index, text, expected=expect, twins=twins)
         error = None
     except ValueError as e:
         error = str(e)
@@ -347,13 +352,14 @@ def project_task_remove(
     section: str = Form(...),
     index: int = Form(...),
     expect: str | None = Form(None),
+    twins: int | None = Form(None),
     view: str = Form("modal"),
     scope: str = Form("full"),
 ):
     from app.services.projects import remove_task
 
     try:
-        remove_task(slug, section, index, expected=expect)
+        remove_task(slug, section, index, expected=expect, twins=twins)
         error = None
     except ValueError as e:
         error = str(e)
@@ -402,7 +408,8 @@ def project_widget_add(
 
 @router.post("/projects/{slug}/widgets/{widget_id}/delete")
 def project_widget_delete(request: Request, slug: str, widget_id: str, after: str = Form(""),
-                          nth: int = Form(0), expect: str | None = Form(None)):
+                          nth: int = Form(0), expect: str | None = Form(None),
+                          twins: int | None = Form(None)):
     from app.routers.partials_projects import render_project_card
     from app.services.projects import ProjectUnreadable, get_project_detail
     from app.services.widgets import delete_widget
@@ -424,7 +431,7 @@ def project_widget_delete(request: Request, slug: str, widget_id: str, after: st
     else:
         following = after if after in ids else None
     try:
-        delete_widget(slug, widget_id, nth=nth, expected=expect)
+        delete_widget(slug, widget_id, nth=nth, expected=expect, twins=twins)
     except ValueError as e:
         # Refused: focus goes to why, above the widgets as they are now.
         return render_project_card(request, slug, expanded=True, error=str(e), focus_error=True)

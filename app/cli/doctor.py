@@ -35,6 +35,9 @@ HEALTHZ_TIMEOUT_S = 2.0
 # upstream ..."). A copy of the version core in app/services/version.py,
 # which can't be imported here: it imports app.config.
 HERMES_VERSION_RE = re.compile(r"\bv(\d+)\.(\d+)\.(\d+)[0-9A-Za-z.+-]*")
+# Who a Board card can name besides the Hermes agents (app/services/board.py
+# FIXED_PEOPLE and ANYONE, which can't be imported here either).
+BOARD_FIXED_IDS = {"claude", "codex", *app_settings.RESERVED_AGENT_IDS}
 # Where a dashboard listening on every address answers from this machine.
 LOCAL_ADDRESS_FOR = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
 
@@ -215,6 +218,69 @@ def check_data_folder() -> dict:
     )
 
 
+def _agents_file() -> Path:
+    return app_settings.data_dir() / "agents.json"
+
+
+def _mirror_ids() -> set[str]:
+    """The ids agents.json gives its mirrors (app/agents.py, which can't be
+    imported here: it imports app.config). None for a file that isn't there
+    or can't be used."""
+    try:
+        data = json.loads(_agents_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return set()
+    mirrors = data.get("mirrors") if isinstance(data, dict) else None
+    if not isinstance(mirrors, list):
+        return set()
+    return {entry["id"] for entry in mirrors if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+
+
+def check_agent_ids(settings: app_settings.Settings) -> list[dict]:
+    """A warning when a mirror has the local agent's id; nothing to say otherwise."""
+    if settings.agent.id not in _mirror_ids():
+        return []
+    return [check(
+        "agents", WARN,
+        f"The mirror {settings.agent.id} in {_agents_file()} has the local agent's id, so the pages leave it out.",
+        f"Change agent.id in {app_settings.settings_path()} or the mirror's id.",
+    )]
+
+
+def _board_agent_ids() -> set[str]:
+    """Every agent id the cards still on the Board are for, claimed by or
+    linked to a chat of. None for a store that isn't there or has no cards."""
+    path = app_settings.data_dir() / "dashboard.db"
+    try:
+        if not path.is_file():  # raises on Python 3.11 when the folder can't be searched
+            return set()
+        conn = sqlite3.connect(_read_only_uri(path), uri=True, timeout=3)
+        try:
+            rows = conn.execute(
+                "SELECT for_agent, claimed_by, session_agent FROM board_cards WHERE archived_at IS NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return set()
+    return {agent_id for row in rows for agent_id in row if agent_id and isinstance(agent_id, str)}
+
+
+def check_board_ids(settings: app_settings.Settings) -> list[dict]:
+    """A warning when Board cards name an agent nothing lists, as they do
+    after agent.id was changed; nothing to say otherwise."""
+    unknown = sorted(_board_agent_ids() - {settings.agent.id} - _mirror_ids() - BOARD_FIXED_IDS)
+    if not unknown:
+        return []
+    one = len(unknown) == 1
+    return [check(
+        "board", WARN,
+        f"Board cards name {'an agent' if one else 'agents'} this dashboard doesn't know: {', '.join(unknown)}.",
+        f"Set agent.id back to {unknown[0] if one else 'the right one of them'} in {app_settings.settings_path()} "
+        "if this dashboard used to be that agent.",
+    )]
+
+
 def answers_healthz(host: str, port: int, timeout: float = HEALTHZ_TIMEOUT_S) -> bool:
     """Whether a dashboard answers /healthz at (host, port)."""
     address = LOCAL_ADDRESS_FOR.get(host, host)
@@ -290,6 +356,8 @@ def run_checks() -> list[dict]:
         check_state_db(),
         check_hermes_program(settings),
         check_data_folder(),
+        *check_agent_ids(settings),
+        *check_board_ids(settings),
         check_address(settings),
         check_access(settings),
         check_files(),

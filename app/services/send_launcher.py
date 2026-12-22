@@ -62,6 +62,9 @@ TOKEN_FILE = Path.home() / ".config" / "hermes-os-dashboard" / "claude-oauth-tok
 
 SEND_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 SEND_FILE = re.compile(r"([A-Za-z0-9_-]{16,64})\.(md|log|json)")
+# Added to a record's name for its replacement while it is written (_replace):
+# never a send's file. One a launcher left as it stopped goes with its send.
+PARTIAL = ".partial"
 # Sends older than this, and the oldest beyond this many, are removed.
 KEEP_DAYS = 14
 KEEP_SENDS = 200
@@ -103,6 +106,9 @@ NO_RECORD = ("This machine has no record of this send (it never got it, or the r
 # A start that failed once the agent was started (_launch): the agent may run.
 FAILED_UNKNOWN = ("This card may have started on this machine, but the launcher starting it failed ({}) before it "
                   "could tell: look at {} there before you send it again from a new Send form.")
+# A tool that was to put itself in the background and exit, and ran out of time (_launch).
+TIMED_OUT = ("This card may have started on this machine, but {} didn't finish starting within {}s: look at {} there "
+             "before you send it again from a new Send form.")
 # A start whose record couldn't be written (_keep): asked again, this machine can't tell.
 UNKEPT = ("It started, but this machine couldn't save its record of the send ({}): asked again, it can only say "
           "the card may have started.")
@@ -432,7 +438,7 @@ def _prune(sends, keep):
     for index, (newest, names) in enumerate(ordered):
         if index < KEEP_SENDS - 1 and newest >= oldest_kept:
             continue
-        for name in names:
+        for name in names + [name + PARTIAL for name in names if name.endswith(".json")]:
             try:
                 os.unlink(name, dir_fd=sends)
             except OSError:
@@ -488,6 +494,29 @@ def _write(record, data):
     os.lseek(record, 0, os.SEEK_SET)
     while data:
         data = data[os.write(record, data):]
+
+
+def _replace(sends, name, data):
+    """Make the record *name* say *data* whole, or leave it as it was: *data*
+    goes to a file beside it whose name is never a send's (SEND_FILE), synced,
+    then renamed over it, and the folder synced. Any step that fails removes
+    that file and raises; one that fails after the rename leaves *data*."""
+    temporary = name + PARTIAL
+    try:
+        fd = _open_private(sends, temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        try:
+            _write(fd, data)
+            os.fsync(fd)
+        finally:
+            _close(fd)
+        os.rename(temporary, name, src_dir_fd=sends, dst_dir_fd=sends)
+        os.fsync(sends)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=sends)
+        except OSError:
+            pass
+        raise
 
 
 def _close(fd):
@@ -662,15 +691,12 @@ def _closing(sends, name, sentence):
     sends folder's lock and the record's own, which no launcher held: no
     start can claim the send in between. "unknown" when the record can't be
     written: a start on its way could still carry the send on. A write that
-    fails part way leaves a record that says nothing (_write), which no
-    start carries on either."""
+    fails part way leaves the record as it was (_replace), so the next check
+    can still close it."""
     try:
-        record = _open_private(sends, name, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            _write(record, json.dumps({"phase": "closed", "error": sentence}).encode("utf-8"))
-            os.fsync(record)
-        finally:
-            _close(record)
+        # A record this user can't write to is left alone, as before.
+        _close(_open_private(sends, name, os.O_RDWR | os.O_NONBLOCK))
+        _replace(sends, name, json.dumps({"phase": "closed", "error": sentence}).encode("utf-8"))
     except (OSError, Refused) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
         return failure("unknown", UNCLOSED.format(reason))
@@ -769,15 +795,12 @@ def _stopped(payload, said, code):
     last line of output, said to be the agent's (the Send form shows it, and
     "run `hermes model`" must not read as the dashboard's own advice)."""
     agent = AGENT_NAMES[payload["agent"]]
-    if code is None:
-        what = "{} didn't finish starting within {}s.".format(agent, TOOL_START_S)
-    else:
-        what = "{} stopped as it started.".format(agent)
+    what = "{} stopped as it started.".format(agent)
     lines = _lines(said)
     line = _safe(lines[-1], payload, LINE_CHARS - len(what) - len(" It said: ")) if lines else ""
     if line:
         return "{} It said: {}".format(what, line)
-    return what if code is None else "{} stopped as it started (exit {}).".format(agent, code)
+    return "{} stopped as it started (exit {}).".format(agent, code)
 
 
 def _ref(payload, said):
@@ -813,8 +836,9 @@ def _launch(payload, command, folder, env, sends, log_path, record):
     """Start the agent. Until the record says "spawning", an error raises:
     nothing has started. From then on only what this launcher saw itself
     (Refused: the agent couldn't be run, or stopped as it started) says it
-    didn't start; any other error may come after the agent started, so it
-    answers "unknown", and the record is left at "spawning"."""
+    didn't start; any other error may come after the agent started, and so may
+    a tool's hang (it had started its session in the background, and never
+    exited), so it answers "unknown", and the record is left at "spawning"."""
     send_id = payload["send_id"]
     prompt_name, log_name = send_id + ".md", send_id + ".log"
     prompt_fd = _open_private(sends, prompt_name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
@@ -833,6 +857,9 @@ def _launch(payload, command, folder, env, sends, log_path, record):
             if payload["background"] == "tool":
                 # The tool puts itself in the background and exits.
                 code = _finish(argv, env, cwd, TOOL_START_S, stdin, log)
+                if code is None:
+                    return failure("unknown", TIMED_OUT.format(AGENT_NAMES[payload["agent"]], TOOL_START_S,
+                                                               _shown(log_path)))
                 said = _log_text(sends, log_name)
                 if code != 0:
                     raise Refused("start-failed", _stopped(payload, said, code))

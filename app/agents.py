@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.agent_context import LOCAL_AGENT, Agent
 from app.config import DASHBOARD_DATA_DIR
+from app.settings import RESERVED_AGENT_IDS
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,8 @@ def _mirror(entry, taken: set[str]) -> Agent | None:
     label, tag = _text(entry.get("label"), LABEL_CHARS), _text(entry.get("tag"), TAG_CHARS)
     if not isinstance(agent_id, str) or not AGENT_ID.fullmatch(agent_id) or agent_id in taken:
         return None
+    if agent_id in RESERVED_AGENT_IDS:
+        return None
     if not label or not tag:
         return None
     hosts = entry.get("hosts") or []
@@ -105,6 +108,11 @@ def _read(path: Path) -> tuple[Agent, tuple[Agent, ...]]:
     mirrors, taken = [], {local.id}
     entries = data.get("mirrors") if isinstance(data.get("mirrors"), list) else []
     for entry in entries:
+        agent_id = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(agent_id, str) and agent_id in taken:
+            whose = "that is the local agent's id" if agent_id == local.id else "an earlier mirror has that id"
+            logger.warning("%s: skipping the mirror %r: %s", path, agent_id, whose)
+            continue
         mirror = _mirror(entry, taken)
         if mirror is None:
             logger.warning("%s: skipping a mirror that isn't valid: %r", path, entry)

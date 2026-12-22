@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request
 
 from app.deps import templates
 from app.errors import section_error_message
-from app.services import economics, hashrate_chart, moneroocean
+from app.services import agent_sync, economics, hashrate_chart, moneroocean
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/partials")
@@ -70,6 +70,9 @@ def balance(request: Request):
 
 @router.get("/economics/costs")
 def costs(request: Request):
+    # The "AI usage tracked by Hermes" row counts the mirrors' copies too.
+    # One of the tab's polls is enough to keep them current; it never waits.
+    agent_sync.ensure_all_fresh()
     return render_card(request, "costs")
 
 

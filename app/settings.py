@@ -17,6 +17,9 @@ the wrong type keeps its default and is listed in Settings.problems, which
 `doctor` shows. The person's Hermes agent edits this file, so a typo must cost
 one setting, not the whole dashboard.
 
+agent.id is stored on Board cards: after a change to it, the cards posted under
+the old id no longer count as the local agent's.
+
 The file, with its defaults:
 
     server:
@@ -65,6 +68,9 @@ SETTINGS_FILE_NAME = "dashboard.yaml"
 # (AGENT_ID, LABEL_CHARS, TAG_CHARS, PLACE_CHARS): its id goes in a Board
 # card's from/for, and its tag sits in a column four characters wide.
 AGENT_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
+# The Board's ids for the person and for whoever takes a card
+# (app/services/board.py YOU, ANYONE): no agent, local or mirror, may use one.
+RESERVED_AGENT_IDS = frozenset({"you", "anyone"})
 LABEL_CHARS = 24
 TAG_CHARS = 4
 PLACE_CHARS = 32
@@ -103,7 +109,8 @@ class Modules:
     disabled: tuple[str, ...] = ()
     nav_order: tuple[str, ...] = ()
     # default_factory, not a plain default: Python 3.11 refuses an unhashable
-    # default in a dataclass, and a mappingproxy is hashable only from 3.12.
+    # default in a dataclass, and a mappingproxy is hashable only from 3.12,
+    # so on 3.11 (the NUC's) this module did not import at all.
     labels: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
     home_order: tuple[str, ...] = ()
     home_hidden: tuple[str, ...] = ()
@@ -167,7 +174,8 @@ def _web_address(value) -> bool:
 
 
 def _agent_id(value) -> bool:
-    return isinstance(value, str) and AGENT_ID.fullmatch(value) is not None
+    return (isinstance(value, str) and AGENT_ID.fullmatch(value) is not None
+            and value not in RESERVED_AGENT_IDS)
 
 
 def _short_text(limit: int, may_be_empty: bool = False):
@@ -208,7 +216,8 @@ _SHAPE = {
     },
     "hermes": {"bin": (_text, "text"), "web_ui_url": (_web_address, "an http:// or https:// address")},
     "agent": {
-        "id": (_agent_id, "lowercase letters, digits and dashes, starting with a letter (24 at most)"),
+        "id": (_agent_id, "lowercase letters, digits and dashes, starting with a letter (24 at most), "
+                          "other than you or anyone"),
         "label": (_short_text(LABEL_CHARS), f"text of 1 to {LABEL_CHARS} characters"),
         "tag": (_short_text(TAG_CHARS), f"text of 1 to {TAG_CHARS} characters"),
         "where": (_short_text(PLACE_CHARS, may_be_empty=True), f"text of up to {PLACE_CHARS} characters"),
@@ -279,7 +288,9 @@ def _read(path: Path, problems: list[str]) -> tuple[dict, Path | None]:
         return {}, path
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as error:
+    except (yaml.YAMLError, ValueError, RecursionError, AttributeError, LookupError) as error:
+        # ValueError: a date that doesn't exist (2026-02-31), say. RecursionError: too deeply nested.
+        # AttributeError, LookupError: a tag its value doesn't fit (!!timestamp x, !!bool x, !!int '').
         where = getattr(error, "problem_mark", None)
         line = f" at line {where.line + 1}" if where is not None else ""
         problems.append(f"{path} is not valid YAML{line}, so every default is used.")

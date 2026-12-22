@@ -501,6 +501,13 @@ class PermissionBroker:
             return "expired"
         if pending.future.done():
             return "duplicate"
+        stop = pending.job.get("stop")
+        if stop is not None and stop.done() and not pending.job.get("stop_unreachable"):
+            # The user stopped this run (chat.request_stop): its cards close
+            # once the cancel is out, and no tool may start on an answer
+            # until then. Not "expired": a stop that turns out not to reach
+            # the run leaves the card waiting, and it must take an answer.
+            return "invalid_option"
         if pending.form:
             value = pending.question.answer(option_id, answer)
             if value is None:

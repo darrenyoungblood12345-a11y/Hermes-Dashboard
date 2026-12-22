@@ -27,7 +27,7 @@
 </div>
 {%- endmacro %}
 {% if scan and scan.unreadable %}
-<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: ~/.hermes/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
+<div class="badge badge-red">Hermes's scan file for this repo couldn't be read: {{ repos_home() }}/repo-scans/{{ repo.owner }}/{{ repo.name }}.json</div>
 {% elif not scan %}
 <p class="muted">{% if repo.status == "archived" %}Archived repos aren't scanned.{% elif repo.status == "empty" %}This repo has no commits yet.{% else %}No bug scan yet: Hermes scans new repos at {{ scan_times }}.{% endif %}</p>
 {% else %}

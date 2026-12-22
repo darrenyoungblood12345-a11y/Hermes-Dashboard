@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_valid
 
 from app.config import DASHBOARD_DATA_DIR
 from app.dashboard_db import get_dashboard_db_conn, get_dashboard_db_reader
+from app.services.cost import total_sql
 
 
 class ReportValidationRoute(APIRoute):
@@ -167,6 +168,31 @@ class SessionReport(BaseModel):
         return json.dumps(metadata)
 
 
+def _merged_metadata_json(report: SessionReport, updated_at: float, stored: sqlite3.Row | None) -> str:
+    """The session's metadata after `report`, which may arrive after a newer
+    one (`stored`: the row's metadata_json and updated_at). The newer report's
+    values win. The incomplete flag goes only when a newer complete report
+    clears it: an older one hasn't read what the newer one couldn't."""
+    text = report.stored_metadata_json()
+    try:
+        known = json.loads(stored["metadata_json"] or "{}") if stored else {}
+    except (TypeError, ValueError, RecursionError):
+        known = {}
+    if not text or not known or not isinstance(known, dict):
+        return text
+    incoming = json.loads(text)
+    flag = "period_attribution_incomplete"
+    if updated_at < (stored["updated_at"] or 0):
+        merged = {**incoming, **known}
+        if incoming.get(flag):
+            merged[flag] = True
+    else:
+        merged = {**known, **incoming}
+        if report.events_complete and flag not in incoming:
+            merged.pop(flag, None)
+    return json.dumps(merged)
+
+
 @router.post("/report")
 def report_session(report: SessionReport):
     """Receive a Claude Code session report (called by Claude's Stop hook)."""
@@ -218,6 +244,9 @@ def report_session(report: SessionReport):
             merged_components[event.event_id] = merged
             storable.append(event)
         report.events = storable
+        stored = db.execute(
+            "SELECT metadata_json, updated_at FROM claude_sessions WHERE session_id=?", (report.session_id,)
+        ).fetchone()
         db.execute(
             """INSERT INTO claude_sessions
                (session_id, source_path, machine, project_path, title, repo, task,
@@ -250,7 +279,7 @@ def report_session(report: SessionReport):
                 title, repo, report.task, report.model, report.turns, report.cost_usd,
                 report.duration_ms, report.input_tokens, report.output_tokens,
                 report.cache_read_tokens, report.cache_creation_tokens, total_tokens,
-                started_at, updated_at, report.stored_metadata_json(), now, now,
+                started_at, updated_at, _merged_metadata_json(report, updated_at, stored), now, now,
             ),
         )
         # A Stop hook covers one parent session, not a complete import. Never
@@ -322,18 +351,18 @@ def get_stats():
     db = get_dashboard_db_reader()
     try:
         row = db.execute(
-            """SELECT
+            f"""SELECT
                 COUNT(*) as total_sessions,
                 COALESCE(SUM(cost_usd), 0) as total_cost,
-                COALESCE(SUM(input_tokens), 0) as total_input_tokens,
-                COALESCE(SUM(output_tokens), 0) as total_output_tokens
+                {total_sql("input_tokens")} as total_input_tokens,
+                {total_sql("output_tokens")} as total_output_tokens
             FROM claude_sessions"""
         ).fetchone()
         return {
             "total_sessions": row[0],
             "total_cost": round(row[1], 4),
-            "total_input_tokens": row[2],
-            "total_output_tokens": row[3],
+            "total_input_tokens": int(row[2]),
+            "total_output_tokens": int(row[3]),
         }
     finally:
         db.close()

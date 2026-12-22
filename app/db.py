@@ -12,6 +12,7 @@ cutoffs are plain float comparisons — e.g.
 import sqlite3
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TypeVar
 
 from app.agent_context import path_for
@@ -48,7 +49,9 @@ def get_state_db_conn() -> sqlite3.Connection:
         # unreadable as a file sqlite can't open, so callers that cope with
         # sqlite3.Error cope with this too.
         raise sqlite3.OperationalError(e.strerror or str(e)) from e
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    # as_uri() percent-encodes the path: a raw "?" or "#" in it would cut the
+    # URI short and drop mode=ro. It refuses a relative path.
+    conn = sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=3000")
     return conn

@@ -26,9 +26,10 @@ A save reads the file from disk under a lock, not from what the tab last
 showed, so a hand edit made a moment before is kept: a lock this process's
 threads share, and an flock of the file's folder that another process (a
 second dashboard on the same data folder, or an agent as ECONOMICS.md says)
-takes too. One that renamed a file in without the lock between a save's
-read and its rename is caught: the save starts again from that file. The
-same rules check a row in the file and a row typed into the tab's forms.
+takes too. A save also checks the file just before its rename: if one was
+renamed in without the lock since the save read it, the save starts again
+from that file. The same rules check a row in the file and a row typed into
+the tab's forms.
 """
 import contextlib
 import copy

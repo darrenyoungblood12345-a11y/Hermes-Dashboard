@@ -382,6 +382,13 @@ def _new_file_text(post: frontmatter.Post) -> str:
     return frontmatter.dumps(post, sort_keys=False) + "\n"
 
 
+def _file_state(path: Path) -> tuple[int, int, int]:
+    """What tells one version of a file from the next: written in place, its
+    time or size differs; replaced, its inode."""
+    info = path.stat()
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
 def load_project_file(path: Path) -> frontmatter.Post:
     """Read a project file, the one way every project read goes.
 
@@ -397,10 +404,12 @@ def load_project_file(path: Path) -> frontmatter.Post:
 
     The post carries the text it was read from (`source`), so an edit can be
     written back without touching the rest of the file (_file_text), and its
-    content has "\n" line ends whatever the file's are.
+    content has "\n" line ends whatever the file's are. `file_state` is the
+    file's _file_state from just before the read, for _write_project.
     """
     try:
         try:
+            file_state = _file_state(path)
             raw = path.read_bytes().decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ProjectUnreadable(path.name, "it isn't UTF-8 text") from None
@@ -417,6 +426,7 @@ def load_project_file(path: Path) -> frontmatter.Post:
         newline = "\r\n" if 0 < raw.count("\r\n") == raw.count("\n") else "\n"
         handler = frontmatter.detect_format(text, frontmatter.handlers)
         post = frontmatter.Post(text, handler)
+        post.file_state = file_state
         # No frontmatter yet: an edit that sets a key writes one above the body.
         post.source = _Source("", "", "", raw[lead + len(text):], newline, {})
         if handler is not None:
@@ -592,9 +602,17 @@ def project_lock(slug: str) -> ProjectLock:
         return _PROJECT_LOCKS.setdefault(slug, ProjectLock())
 
 
+CHANGED_WHILE_SAVING = "The project's file changed while saving, so nothing was saved. Try again."
+
+
 def _write_project(slug: str, post: frontmatter.Post, *, create: bool = False) -> None:
     """Write `<slug>.md`: atomically over the old file, or with `create` as a
-    new file, raising FileExistsError if there is one (see _create_project)."""
+    new file, raising FileExistsError if there is one (see _create_project).
+
+    Hermes writes these files without the lock, so an edit checks last thing
+    that the file is still the one it read (`post.file_state`) and is refused
+    (CHANGED_WHILE_SAVING) if not: it used to replace Hermes' change. A file
+    gone meanwhile is not brought back (ProjectNotFound)."""
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     path = PROJECTS_DIR / f"{slug}.md"
     content = _new_file_text(post) if create else _file_text(post)
@@ -615,7 +633,13 @@ def _write_project(slug: str, post: frontmatter.Post, *, create: bool = False) -
             # fd per edit until the process hit its open-file limit.
             with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
                 tmp_file.write(content)
-            os.chmod(tmp_path, stat.S_IMODE(path.stat().st_mode))
+            try:
+                os.chmod(tmp_path, stat.S_IMODE(path.stat().st_mode))
+                now = _file_state(path)
+            except FileNotFoundError:
+                raise ProjectNotFound(slug) from None
+            if getattr(post, "file_state", now) != now:
+                raise ValueError(CHANGED_WHILE_SAVING)
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
@@ -665,7 +689,7 @@ STALE_DELETE = ("Not deleted: this project has changed since the page showed it 
                 "Reload to see it as it is, then try again.")
 
 
-def delete_project(slug: str, expected: str | None = None) -> None:
+def delete_project(slug: str, expected: str | None = None, shown_at: float | None = None) -> None:
     """Delete `<slug>.md`: move it to deleted_dir(), as `<slug>-<UTC time>.md`.
     One already deleted (in another tab, by Hermes) counts as deleted: what was
     asked for is done, so it is no error.
@@ -674,8 +698,11 @@ def delete_project(slug: str, expected: str | None = None) -> None:
     project can change under an open card or modal: deleted elsewhere and made
     again, or renamed by Hermes, so a delete that named only the slug deleted
     whichever project had it by then. A name that differs refuses the delete
-    (STALE_DELETE). A request without one (a page from before this check) still
-    deletes: the file is kept, so nothing is lost for good.
+    (STALE_DELETE). `shown_at` is when the page read the project
+    (get_project_detail): one deleted since then was made again, maybe under
+    the same name, and is refused too. A request without them (a page from
+    before these checks) still deletes: the file is kept, so nothing is lost
+    for good.
 
     The file used to be unlinked, and nothing could bring it back. Moved
     within the folder (os.replace, so the file is either still a project or
@@ -693,7 +720,9 @@ def delete_project(slug: str, expected: str | None = None) -> None:
         if not path.is_file():
             return  # deleted elsewhere: not this delete's to record
         name = _stored_name(slug)
-        if expected is not None and name.strip() != expected.strip():
+        remade = shown_at is not None and any(
+            record["slug"] == slug and record["ts"] > shown_at for record in deleted_projects())
+        if remade or (expected is not None and name.strip() != expected.strip()):
             raise ValueError(STALE_DELETE.format(name=name))
         now = time.time()
         stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -762,7 +791,7 @@ def deleted_projects() -> list[dict]:
 
 
 def toggle_task(slug: str, section: str, index: int, done: bool,
-                expected: str | None = None) -> None:
+                expected: str | None = None, twins: int | None = None) -> None:
     """Flip the Nth checkbox in a section and recompute progress_pct."""
     # Shares the checks the newer task editors use: a stale checkbox for a
     # deleted project used to 500, index=-1 silently toggled the last task, and
@@ -770,7 +799,7 @@ def toggle_task(slug: str, section: str, index: int, done: bool,
     with project_lock(slug):
         post, match = _load_and_find_section(slug, section)
         body = match.group(2)
-        box = _task_at(body, index, expected)
+        box = _task_at(body, index, expected, twins)
         new_line = f"- [{'x' if done else ' '}] {box.group(2)}"
         new_body = body[: box.start()] + new_line + body[box.end():]
         post.content = (
@@ -875,7 +904,7 @@ def _task_text(text: str) -> str:
 STALE_TASK = "That task was changed elsewhere; this is the current list, try again."
 
 
-def _task_at(body: str, index: int, expected: str | None = None) -> re.Match:
+def _task_at(body: str, index: int, expected: str | None = None, twins: int | None = None) -> re.Match:
     """The Nth task line in a section body.
 
     `expected` is the task text the user saw. The file can change under an
@@ -883,6 +912,11 @@ def _task_at(body: str, index: int, expected: str | None = None) -> re.Match:
     stale index must not toggle, rename or remove a different task. An index
     past the end is the same stale list (it shrank meanwhile), so it gets the
     same answer; only a negative one, which no page sends, is a bad request.
+
+    `twins` is how many tasks of the section had that text, itself included.
+    With one of them gone, its twin can be at its index, so another count is a
+    stale list too. Not whether it was done: a saved toggle leaves the page's
+    controls as they were, and its next click would be refused.
     """
     boxes = list(TASK_RE.finditer(body))
     if index < 0:
@@ -891,6 +925,8 @@ def _task_at(body: str, index: int, expected: str | None = None) -> re.Match:
         raise ValueError(STALE_TASK)
     box = boxes[index]
     if expected is not None and box.group(2).strip() != expected.strip():
+        raise ValueError(STALE_TASK)
+    if twins is not None and twins != sum(1 for b in boxes if b.group(2).strip() == box.group(2).strip()):
         raise ValueError(STALE_TASK)
     return box
 
@@ -919,13 +955,13 @@ def add_task(slug: str, section: str, text: str) -> None:
 
 
 def rename_task(slug: str, section: str, index: int, new_text: str,
-                expected: str | None = None) -> None:
+                expected: str | None = None, twins: int | None = None) -> None:
     """Change the text of the Nth task in a section, preserving done/undone."""
     new_text = _task_text(new_text)
     with project_lock(slug):
         post, match = _load_and_find_section(slug, section)
         body = match.group(2)
-        box = _task_at(body, index, expected)
+        box = _task_at(body, index, expected, twins)
         new_line = f"- [{'x' if box.group(1).lower() == 'x' else ' '}] {new_text}"
         new_body = body[: box.start()] + new_line + body[box.end():]
         post.content = (
@@ -935,12 +971,13 @@ def rename_task(slug: str, section: str, index: int, new_text: str,
         _write_project(slug, post)
 
 
-def remove_task(slug: str, section: str, index: int, expected: str | None = None) -> None:
+def remove_task(slug: str, section: str, index: int, expected: str | None = None,
+                twins: int | None = None) -> None:
     """Delete the Nth task from a section and recompute progress."""
     with project_lock(slug):
         post, match = _load_and_find_section(slug, section)
         body = match.group(2)
-        box = _task_at(body, index, expected)
+        box = _task_at(body, index, expected, twins)
         # Remove the line (plus the trailing newline).
         start = box.start()
         end = box.end()
@@ -1148,6 +1185,7 @@ def get_project_detail(slug: str) -> dict | None:
     # escape PROJECTS_DIR (e.g. "../outside") before joining the path.
     if not SLUG_RE.match(str(slug)):
         return None
+    shown_at = time.time()  # before the read: a delete after it is one the page didn't see
     try:
         post = load_project(slug)
     except ProjectNotFound:
@@ -1155,6 +1193,7 @@ def get_project_detail(slug: str) -> dict | None:
     widgets = parse_widgets(post.get("widgets"))
     return {
         "slug": slug,
+        "shown_at": shown_at,
         "name": str(post.get("name") or slug),
         "description": str(post.get("description") or ""),
         "status": str(post.get("status") or "on_track"),

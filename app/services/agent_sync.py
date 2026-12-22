@@ -37,7 +37,8 @@ from pathlib import Path
 
 from app import cache
 from app.agent_context import Agent
-from app.agents import mirror_agents
+from app.agents import UnknownAgent, get_agent, mirror_agents
+from app.cli import state_schema
 from app.services import chat_files, disk_space, mirror_config
 from app.services.sessions_stats import humanize_ago
 
@@ -157,6 +158,10 @@ def sync_status(agent: Agent) -> dict:
     last one that worked), stale (older than STALE_AFTER_S), or synced."""
     state = read_state(agent)
     synced_at = state.get("synced_at")
+    # The copy's database can be an older one than the rest of it. A
+    # sync.json from before its time was kept has the copy's.
+    db_synced_at = state.get("db_synced_at") or synced_at
+    part_errors = state.get("part_errors") or {}
     if not synced_at:
         kind = "never"
     elif state.get("error"):
@@ -170,12 +175,15 @@ def sync_status(agent: Agent) -> dict:
         "running": agent.id in _running,
         "synced_at": synced_at,
         "synced_ago": humanize_ago(synced_at) if synced_at else None,
+        "db_synced_ago": humanize_ago(db_synced_at) if db_synced_at else None,
+        "db_error": part_errors.get("state.db"),
         "collected_at": state.get("collected_at"),
+        "cron_listed_at": state.get("cron_listed_at"),
         "finished_at": state.get("attempted_at"),
         "duration_s": state.get("duration_s"),
         "host": state.get("host"),
         "error": state.get("error"),
-        "part_errors": state.get("part_errors") or {},
+        "part_errors": part_errors,
     }
 
 
@@ -266,12 +274,32 @@ def _source(agent: Agent) -> str:
     return f"local:{agent.source_dir}" if agent.source_dir else f"ssh:{agent.remote_home}"
 
 
+def _same_source(agent: Agent, state: dict) -> bool:
+    """Whether the copy *state* describes came from where *agent* is now. Over
+    ssh the host it came over must still be one of the agent's: another
+    machine's Hermes home usually has the same path."""
+    if state.get("source") != _source(agent):
+        return False
+    return bool(agent.source_dir) or state.get("host") in [host for host, _ in agent.hosts]
+
+
+def _check_still_set_up(agent: Agent, host: str) -> None:
+    """Refuse a pull whose agent was taken out of agents.json, or pointed at
+    another machine, while it ran."""
+    try:
+        now = get_agent(agent.id)
+    except UnknownAgent:
+        now = None
+    if now is None or not _same_source(now, {"source": _source(agent), "host": host}):
+        raise SyncError("this agent's entry in agents.json changed during the copy")
+
+
 def _collector_args(agent: Agent, state: dict, force: bool) -> list[str]:
     home = str(agent.source_dir) if agent.source_dir else agent.remote_home
     args = ["--home", home]
     if agent.remote_hermes:
         args += ["--hermes", agent.remote_hermes]
-    if force or state.get("source") != _source(agent):
+    if force or not _same_source(agent, state):
         return args
     if state.get("db_fingerprint") and (agent.home / "state.db").is_file():
         args += ["--have-db", state["db_fingerprint"]]
@@ -461,13 +489,20 @@ def _write_member(dest: Path, source, member: tarfile.TarInfo) -> None:
 
 def _check_db(path: Path) -> None:
     try:
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True)) as db:
             if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
                 raise ValueError("it failed SQLite's integrity check")
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
                 raise ValueError("it has no sessions table")
             if str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
                 raise ValueError("it is in write-ahead mode")
+            # A page that reads it fails without these: the last copy does better.
+            columns = {table: {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                       for table in state_schema.NEEDED}
+            for table, lacking in state_schema.missing(columns, state_schema.NEEDED).items():
+                if not columns[table]:
+                    raise ValueError(f"it has no {table} table")
+                raise ValueError(f"its {table} table has no {', '.join(lacking)}")
     except sqlite3.Error as error:
         raise ValueError(str(error)) from error
 
@@ -511,6 +546,9 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
     keeps for parts that were unchanged or failed) and make it the mirror."""
     root = _root(agent)
     previous = agent.home.resolve() if agent.home.exists() else None
+    # Nothing of another machine's copy goes into this one's.
+    last = state if _same_source(agent, state) else {}
+    lender = previous if last else None
     parts = {name: str(manifest["parts"].get(name) or "missing") for name in PART_PATHS}
     part_errors = {}
 
@@ -542,7 +580,7 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
             continue
         # Whatever was sent for a part its sender doesn't call whole is not
         # kept: it was never checked (a database), or isn't all of it.
-        carried = _carry_over(previous if status != "missing" else None, incoming, relative)
+        carried = _carry_over(lender if status != "missing" else None, incoming, relative)
         if status == "missing":
             continue
         if status != "unchanged":
@@ -552,6 +590,7 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
     if not (incoming / "state.db").is_file():
         raise SyncError(part_errors.get("state.db") or "the agent has no session database")
 
+    _check_still_set_up(agent, host)
     # One past the copy in use as well as the last one recorded: with a
     # sync.json that was lost or is behind, the number recorded is the copy
     # being read, which must stay until the new one is in place.
@@ -580,16 +619,25 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
     collected_at = manifest.get("collected_at")
     db_error = "state.db" in part_errors
     cli_ran = any(parts[part] != "unchanged" for part in CLI_PARTS)
+    cli_ok = all(parts[part] in ("ok", "unchanged") for part in CLI_PARTS)
+    collected_at = collected_at if isinstance(collected_at, (int, float)) else None
     return {
         **state,
         "snapshot": number,
         "synced_at": now,
-        "collected_at": collected_at if isinstance(collected_at, (int, float)) else None,
+        # When the database it has was last known to be the agent's own.
+        "db_synced_at": now if not db_error else last.get("db_synced_at") or last.get("synced_at"),
+        "collected_at": collected_at,
+        # When the job list the copy has was made. A sync.json from before
+        # this was kept has the time the list was shown as of until now.
+        "cron_listed_at": collected_at if parts["cron_list"] == "ok"
+        else last.get("cron_listed_at", last.get("collected_at")),
         "host": host,
         "source": _source(agent),
         # Sent again next time when this copy's database isn't the one named.
         "db_fingerprint": "" if db_error else _fingerprint(manifest.get("db_fingerprint")),
-        "cli_fingerprint": _fingerprint(manifest.get("cli_fingerprint")),
+        # Asked again next time when either command failed or couldn't run.
+        "cli_fingerprint": _fingerprint(manifest.get("cli_fingerprint")) if cli_ok else "",
         "cli_at": now if cli_ran else state.get("cli_at"),
         "parts": parts,
         "part_errors": part_errors,

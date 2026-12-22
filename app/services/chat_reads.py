@@ -206,6 +206,23 @@ def finished_since(session_id: str, since: float) -> bool:
     return bool(rows) and _is_finished_reply(rows[0])
 
 
+def newest_message(session_id: str) -> int | None:
+    """The id of the last live message Hermes stored in the chat
+    *session_id*, anywhere in its compression chain: another one once a turn
+    ran there, or /undo took one back. None when it has none. Raises
+    StateDbUnavailable or sqlite3.Error when state.db can't be read, which
+    must not pass for "no message"."""
+    live = live_messages_sql("messages")
+
+    def read(conn: sqlite3.Connection) -> int | None:
+        lineage = conversation_lineage(session_id, conn)
+        return conn.execute(
+            f"SELECT MAX(id) FROM messages WHERE session_id IN ({_placeholders(lineage)}) AND {live}", lineage,
+        ).fetchone()[0]
+
+    return read_state_db(read)
+
+
 def _is_finished_reply(row: dict) -> bool:
     """An assistant row that ends its turn: no tool calls, and no finish
     reason the turn goes on after. Only "stop" counted, so a chat waiting on

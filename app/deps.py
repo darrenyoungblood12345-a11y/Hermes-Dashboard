@@ -175,10 +175,18 @@ def agent_q(agent=None, lead: str = "&") -> Markup:
     return Markup(f"{lead}agent={agent['id']}")
 
 
+def repos_home() -> str:
+    """Hermes's home as the Repos pages name it (~/.hermes unless configured)."""
+    from app.services import repos
+
+    return repos.HOME_SHOWN
+
+
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 templates.env.globals["agent_q"] = agent_q
 templates.env.globals["autosend_sig"] = link_signature
 templates.env.globals["pct_color"] = pct_color
+templates.env.globals["repos_home"] = repos_home
 templates.env.filters["human_num"] = human_num
 templates.env.filters["shorten"] = shorten
 templates.env.filters["human_hashrate"] = human_hashrate

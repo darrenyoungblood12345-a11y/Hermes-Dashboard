@@ -8,7 +8,9 @@
    progress comes out of band, partials/project_task_toggled.html): replacing
    the box dropped any click queued on it. `expect` is the text shown here, so
    a list edited elsewhere can't toggle, rename or remove another task: the
-   server refuses it and re-renders the card or modal.
+   server refuses it and re-renders the card or modal. `twins` is how many
+   tasks of the section have that text, for when one of them is gone and its
+   twin took its place (projects.py _task_at).
 
    Rename (✎) and remove (✕) re-render the whole card or modal, since they
    renumber the rows (data-rerenders): from the moment they are triggered until
@@ -34,11 +36,12 @@
    with the new name the user typed (`refused_text`), to be fixed and sent
    again. ✎ and ✕ are named after their task, so a screen reader can tell the
    rows apart. #}
+{% set twins = tasks | selectattr("text", "equalto", task.text) | list | length %}
 {% set renaming = focus_task == (section, index, "rename") and refused_text is not none %}
 <div class="project-task" x-data="{ editing: {{ 'true' if renaming else 'false' }} }">
   <input type="checkbox" id="task-{{ project.slug }}-{{ section }}-{{ index }}" name="done" value="true"{{ " checked" if task.done }}{{ " autofocus" if focus_task == (section, index, "done") }}
          hx-post="/actions/projects/{{ project.slug }}/task"
-         hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+         hx-vals='{{ {"section": section, "index": index, "expect": task.text, "twins": twins} | tojson }}'
          hx-swap="none">
   <label class="project-task-text" for="task-{{ project.slug }}-{{ section }}-{{ index }}"
          style="cursor: pointer;" x-show="!editing">{{ task.text }}</label>
@@ -47,13 +50,13 @@
             x-ref="edit" @click="editing = true; $nextTick(() => { $refs.text.focus(); $refs.text.select() })">✎</button>
     <button class="btn project-task-btn" type="button" title="Remove task" aria-label="Remove task '{{ task.text }}'"{{ " autofocus" if focus_task == (section, index, "remove") }}
             hx-post="/actions/projects/{{ project.slug }}/tasks/remove"
-            hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+            hx-vals='{{ {"section": section, "index": index, "expect": task.text, "twins": twins} | tojson }}'
             hx-confirm="Remove task '{{ task.text }}'?"
             data-rerenders>✕</button>
   </span>
   <form class="project-task-rename" x-show="editing" x-cloak
         hx-post="/actions/projects/{{ project.slug }}/tasks/rename"
-        hx-vals='{{ {"section": section, "index": index, "expect": task.text} | tojson }}'
+        hx-vals='{{ {"section": section, "index": index, "expect": task.text, "twins": twins} | tojson }}'
         data-rerenders
         @keydown.escape.stop="editing = false; $refs.text.value = $refs.text.dataset.taskText; $nextTick(() => $refs.edit.focus())">
     <input type="text" name="text" value="{{ refused_text if renaming else task.text }}" data-task-text="{{ task.text }}" x-ref="text"

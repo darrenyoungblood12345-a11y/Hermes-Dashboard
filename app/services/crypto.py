@@ -14,6 +14,7 @@ for the full TTL), so one CoinGecko 429 no longer blanks a widget for five
 minutes; meanwhile a chart shows its last good data, and the mining
 calculator its last good PEARL price, marked stale.
 """
+import math
 import time
 
 import httpx
@@ -44,6 +45,21 @@ FORMULA = (
 )
 
 
+def _finite(value) -> float | None:
+    """`value` as a float, or None for anything that isn't a finite number."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _all_finite(series: list) -> bool:
+    return all(math.isfinite(value) for point in series for value in point)
+
+
 def _coingecko_series(coin_id: str, days: int) -> list | None:
     try:
         data = httpx.get(
@@ -52,7 +68,7 @@ def _coingecko_series(coin_id: str, days: int) -> list | None:
             timeout=5,
         ).json()
         series = [[float(t), float(p)] for t, p in data["prices"]]
-        return series or None
+        return series if series and _all_finite(series) else None
     except Exception:
         return None
 
@@ -66,7 +82,7 @@ def _kryptex_series(time_range: str) -> list | None:
         ).json()
         # Kryptex timestamps are already epoch milliseconds, like CoinGecko's.
         series = [[float(p["timestamp"]), float(p["price"])] for p in data]
-        return series or None
+        return series if series and _all_finite(series) else None
     except Exception:
         return None
 
@@ -128,7 +144,8 @@ get_market_chart.cache_clear = _clear_market_charts
 
 @ttl_cache(300, none_seconds=FAILURE_RETRY_SECONDS)
 def get_simple_prices() -> dict | None:
-    """Current USD price + 24h change for all known assets, or None."""
+    """Current USD price + 24h change for each known asset the reply has a
+    usable price for, or None when it has none."""
     ids = ",".join(a["coingecko_id"] for a in ASSETS.values())
     try:
         data = httpx.get(
@@ -143,15 +160,18 @@ def get_simple_prices() -> dict | None:
         ).json()
     except Exception:
         return None
+    if not isinstance(data, dict):
+        return None
     prices = {}
     fetched_at = time.time()
     for key, info in ASSETS.items():
-        entry = data.get(info["coingecko_id"]) or {}
-        if "usd" not in entry:
+        entry = data.get(info["coingecko_id"])
+        price = _finite(entry.get("usd")) if isinstance(entry, dict) else None
+        if price is None:
             continue
         prices[key] = {
-            "price": float(entry["usd"]),
-            "change_24h_pct": float(entry.get("usd_24h_change") or 0.0),
+            "price": price,
+            "change_24h_pct": _finite(entry.get("usd_24h_change")) or 0.0,
             "last_updated_at": entry.get("last_updated_at"),
             "fetched_at": fetched_at,
         }
