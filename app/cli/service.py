@@ -36,6 +36,11 @@ PATH_VARIABLES = (
     (app_settings.DATA_DIR_ENV, app_settings.data_dir),
     (app_settings.CONFIG_ENV, app_settings.settings_path),
 )
+VALUE_VARIABLES = (
+    (app_settings.HOST_ENV, lambda settings: settings.server.host),
+    (app_settings.PORT_ENV, lambda settings: str(settings.server.port)),
+    (app_settings.HERMES_BIN_ENV, lambda settings: settings.hermes.bin),
+)
 
 
 def run_command(argv: list[str]) -> int:
@@ -63,7 +68,9 @@ def system_of(platform: str) -> str | None:
 
 def service_environment(environ=None) -> dict[str, str]:
     """HERMES_HOME, the data folder and the settings file, for the ones the
-    installing shell moves from where they would be without it."""
+    installing shell moves from where they would be without it; then the
+    address, the port and the Hermes program, for the ones it changes from
+    what the settings file gives (a port that isn't one changes nothing)."""
     env = os.environ if environ is None else environ
     carried = {}
     for variable, where in PATH_VARIABLES:
@@ -72,6 +79,15 @@ def service_environment(environ=None) -> dict[str, str]:
         without = {key: value for key, value in env.items() if key != variable}
         if where(env) != where(without):
             carried[variable] = os.path.abspath(env[variable])
+    for variable, value_of in VALUE_VARIABLES:
+        if not env.get(variable):
+            continue
+        value = value_of(app_settings.load(environ=env))
+        if value == value_of(app_settings.load(environ={k: v for k, v in env.items() if k != variable})):
+            continue
+        if variable == app_settings.HERMES_BIN_ENV and "/" in value:
+            value = os.path.abspath(os.path.expanduser(value))
+        carried[variable] = value
     return carried
 
 

@@ -354,8 +354,15 @@ def _fetch_history(wallet: str) -> dict | None:
     data = _answer(f"miner/{wallet}/chart/hashrate/allWorkers", dict)
     if data is None:
         return None
+    points = data.get("global")
+    total = _series(points)
+    # Devices without the wallet's own series, or a series with no point that
+    # reads: not an answer to put in place of the last good one. An empty
+    # reply or series is a wallet with no history yet.
+    if data and not total and points != []:
+        return None
     return {
-        "total": _series(data.get("global")),
+        "total": total,
         "workers": {name: _series(points) for name, points in data.items()
                     if name != "global" and isinstance(points, list)},
         "fetched_at": time.time(),

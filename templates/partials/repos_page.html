@@ -1,13 +1,15 @@
 {# /repos: the GitHub repos you own (app/services/repos.py), each a card like
    the /projects ones. Read-only: Hermes's repo-bug-scan cron job writes what
-   the cards show (deploy/REPO_SCAN.md). With no token, or when GitHub can't
-   be asked, the cards are the repos Hermes has scan files for. #}
+   the cards show (deploy/REPO_SCAN.md), and "Scan now" only starts that job
+   (partials/repos_scan.html). With no token, or when GitHub can't be asked,
+   the cards are the repos Hermes has scan files for. #}
 <div class="projects-head">
   <div>
     <h1 class="page-title">Repos</h1>
     <div class="muted">GitHub repos you own. Hermes describes each one and looks for bugs at {{ scan_times }}
       (new or changed repos only, up to {{ scans_per_run }} per run).</div>
   </div>
+  {% include "partials/repos_scan.html" %}
 </div>
 {% if repos %}
 <div class="repos-summary muted">
@@ -19,11 +21,12 @@
   {% if listed %}<span id="repos-listed-at">listed by GitHub at {{ listed.time }}{% if listed.minutes_ago %} · {{ listed.minutes_ago }} min ago{% endif %}</span>{% endif %}
 </div>
 {% endif %}
+{% with oob = false %}{% include "partials/repos_scan_note.html" %}{% endwith %}
 <div id="repos-page-status">
   {% if token_missing %}
   <div class="card repos-notice">
     <h2 class="card-title">GitHub token needed</h2>
-    <div class="muted">Add <code>GITHUB_TOKEN=&lt;token&gt;</code> to <code>~/.hermes/.env</code> on the Hermes machine to list
+    <div class="muted">Add <code>GITHUB_TOKEN=&lt;token&gt;</code> to <code>{{ repos_home() }}/.env</code> on the Hermes machine to list
       every repo you own (see <code>deploy/REPO_SCAN.md</code>).{% if repos %} Until then, this shows the repos Hermes has already scanned.{% endif %}</div>
   </div>
   {% elif error %}

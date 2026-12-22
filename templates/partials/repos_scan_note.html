@@ -1,0 +1,13 @@
+{# What the last "Scan now" came to, or that a scan is running: under the
+   Repos page's summary. The box stays and only what is in it is swapped
+   (oob, with the button's answer), so a screen reader hears the new note.
+   "Show results" is for a page with a repo card open, which is not reloaded
+   under the reader when a scan ends (repos_page.html). #}
+<div id="repos-scan-note" role="status"{% if oob %} hx-swap-oob="innerHTML"{% endif %}>
+  {%- if scan.note %}
+  <div class="badge {{ {'ok': 'badge-green', 'warn': 'badge-yellow'}.get(scan.note.kind, 'badge-muted') }} repos-scan-note">
+    <span>{{ scan.note.message }}</span>
+    {%- if scan.ended %} <button class="btn" id="repos-scan-show" hx-get="/partials/repos-page" hx-target="#sec-repos-page" hx-swap="innerHTML">Show results</button>{% endif %}
+  </div>
+  {% endif -%}
+</div>

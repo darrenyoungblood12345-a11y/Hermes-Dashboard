@@ -103,6 +103,10 @@ STILL_STARTING = "Hermes is still starting its chat for it."
 NOT_STARTED = "Hermes couldn't start a chat for it: {error}"
 STOPPED_HERE = "Hermes's chat for it was stopped before Hermes took the card: send it again."
 GONE_HERE = "Hermes's chat for it ended without saying it took the card: send it again."
+# A chat here that sent Hermes the prompt and then failed, in a way that doesn't say Hermes never got it.
+FAILED_HERE = "Hermes may have got the card, but its chat ended with an error: {error}"
+# The failures of a prompt (chat.turn_failure's codes) that say it never reached Hermes.
+NEVER_DELIVERED = frozenset({"not_sent", "gateway_unavailable"})
 # Where Claude Code or Codex runs when its device names no place.
 THIS_DEVICE = "the computer you sent from"
 
@@ -124,6 +128,12 @@ class SendResult:
     # Hermes here hasn't taken it yet: nothing is marked, and the card stays
     # held while its chat starts (_follow_here).
     pending: bool = False
+    # The other machine answered with what an earlier start of this same send
+    # started: the agent got that start's message, not this one's.
+    again: bool = False
+    # It started, but the card couldn't be marked sent: its row is 'unknown',
+    # so Check again asks the agent and marks the card (check_send).
+    unmarked: bool = False
 
 
 class SendRefused(ValueError):
@@ -133,6 +143,14 @@ class SendRefused(ValueError):
     def __init__(self, message: str, *, unreachable: bool = False):
         super().__init__(message)
         self.unreachable = unreachable
+
+
+class SendStale(SendRefused):
+    """The card isn't as the form showed it any more (STALE): it was edited,
+    moved or commented on. The Send step opens afresh."""
+
+    def __init__(self):
+        super().__init__(STALE)
 
 
 class SendMayHaveStarted(SendRefused):
@@ -218,7 +236,8 @@ def longest_send_s(target: SendTarget) -> float:
     one over ssh gives each of the target's hosts, tried one after another,
     send_transport.START_DEADLINE_S; marking the card sent waits
     dashboard_db.WRITE_TIMEOUT_S for the store. A card held longer was left
-    so by a dashboard that stopped mid-send, and another send may take it.
+    so by a dashboard that stopped mid-send: another send may take it if it
+    went to Hermes here, and it may have started if it went elsewhere.
     Not one number: a target has as many hosts as agents.json lists."""
     if target.kind == "hermes-local":
         start = SEND_SESSION_WAIT_S
@@ -242,14 +261,15 @@ def _held(send: dict, send_key: str) -> str:
     return MAY_HAVE_STARTED.format(who=sent_to(send), ago=humanize_ago(send["created_at"]))
 
 
-def _reserve(card: dict, target: SendTarget, revision: int, send_key: str) -> None:
+def _reserve(card: dict, target: SendTarget, revision: int, send_key: str, note: str, seen: str) -> None:
     """Take the card for this send (board.reserve_send), or SendRefused."""
     label, place = _named(target)
     try:
         board.reserve_send(card["id"], revision, send_key, target_id=target.id, label=label, place=place,
-                           held_for=longest_send_s(target), target_fp=send_targets.fingerprint(target))
+                           held_for=longest_send_s(target), target_fp=send_targets.fingerprint(target), note=note,
+                           seen=seen)
     except board.CardChanged:
-        raise SendRefused(STALE) from None
+        raise SendStale() from None
     except board.SendHeld as held:
         raise SendRefused(_held(held.send, send_key)) from None
     except ValueError as error:  # archived meanwhile
@@ -257,30 +277,42 @@ def _reserve(card: dict, target: SendTarget, revision: int, send_key: str) -> No
 
 
 def _prepared(card_id: int, target_id: str, note: str, revision, peer: str, base_url: str,
-              send_key: str, offered_field: str) -> tuple[dict, SendTarget, str, str, bool]:
+              send_key: str, offered_field: str, seen: str = "") -> tuple[dict, SendTarget, str, str, bool, str]:
     """The card, the target, the message and the prompt of a send that may
     go ahead, with the card taken for it (_reserve, last: a send refused
-    takes nothing), and whether it is a retry: the same form's send held
-    as 'unknown' before this try (it may have started). SendRefused says
+    takes nothing), whether it is a retry: the same form's send held as
+    'unknown' before this try (it may have started), and the message that
+    first try went out with (this one's, when there was none). SendRefused says
     why one can't go. The target is the one the form offered
     (`offered_field`), resolved once: the start, the card's row and the
-    result all use it. Reads and writes the store: in a thread."""
+    result all use it. `seen`, where the card stood then (board.seen_state):
+    checked unless this form's own send holds the card. Reads and writes the store: in a thread."""
     card = board.get_card(card_id)
     if card["archived_at"] is not None:
         raise SendRefused(ARCHIVED)
     if revision is None or revision != card["revision"]:
-        raise SendRefused(STALE)
+        raise SendStale()
     note = _note(note)
     target = _target(target_id, peer)
     if _shown(offered_field, target.id) != send_targets.fingerprint(target):
         raise SendRefused(CHANGED)
     if not target.available:
         raise SendRefused(target.why_not)
-    prompt = _prompt(card, target, base_url, note)
     before = board.send_of(card_id)
-    retry = before is not None and before["send_key"] == send_key and before["state"] == "unknown"
-    _reserve(card, target, revision, send_key)
-    return card, target, note, prompt, retry
+    mine = before is not None and before["send_key"] == send_key
+    if seen and not mine and seen != board.seen_state(card):
+        raise SendStale()
+    prompt = _prompt(card, target, base_url, note)
+    retry = mine and before["state"] == "unknown"
+    if retry and target.kind == "hermes-local":
+        # Its chat started, but the card couldn't be marked (_marked): nothing here can be asked, and a retry
+        # would be a second chat.
+        raise SendRefused(LOCAL_CANT_CHECK)
+    # A row with no prior_for is from before rows kept the message (schema 8).
+    kept = (mine and before["prior_for"]
+            and (before["target_id"], before["target_fp"]) == (target.id, send_targets.fingerprint(target)))
+    _reserve(card, target, revision, send_key, note, seen)
+    return card, target, note, prompt, retry, before["note"] if kept else note
 
 
 # ---------- starting it ----------
@@ -326,19 +358,30 @@ async def _start_local_chat(prompt: str, project: str) -> str:
 
 
 def _not_taken(job: dict) -> str:
-    """Why a chat here ended without sending Hermes the prompt."""
+    """Why a chat here ended without Hermes getting the prompt."""
     if job.get("error"):
         return NOT_STARTED.format(error=job["error"])
     return STOPPED_HERE if job.get("done") else GONE_HERE
 
 
-def _taken_here(card: dict, target: SendTarget, session: str) -> SendResult:
-    """A send to Hermes here once its chat has sent Hermes the prompt."""
+def _never_delivered(job: dict) -> bool:
+    """Whether a chat here that sent the prompt ended with an error that
+    says Hermes never got it. Any other error may have come after Hermes
+    did some of the work, and sending the card again could do it twice."""
+    return bool(job.get("done") and job.get("error")) and job.get("error_code") in NEVER_DELIVERED
+
+
+def _taken_here(card: dict, target: SendTarget, job: dict) -> SendResult:
+    """A send to Hermes here once its chat has sent Hermes the prompt; a
+    chat that has failed since says so in the warning."""
     label, place = _named(target)
+    session = job.get("session_id") or ""
+    failed = job.get("done") and job.get("error")
     return SendResult(
         card_id=card["id"], target_id=target.id, label=label, place=place, ref=session, kind=target.kind,
         link=f"/hermes?session={quote(session, safe='')}" if session else "/hermes",
         follow="" if session else "It shows under Past sessions once Hermes has set it up.",
+        warning=FAILED_HERE.format(error=job["error"]) if failed else "",
     )
 
 
@@ -388,7 +431,7 @@ def _result(card: dict, target: SendTarget, started: send_transport.Started) -> 
     one): where it runs and how to follow it."""
     label, place = _named(target)
     result = {"card_id": card["id"], "target_id": target.id, "ref": started.ref, "warning": started.warning,
-              "kind": target.kind}
+              "kind": target.kind, "again": started.again}
     if target.kind == "hermes-ssh":
         return SendResult(**result, label=label, place=place, link=f"/hermes?agent={target.agent.id}",
                           follow=f"It runs on {place}. Its chat shows on that agent's page after the next copy.")
@@ -423,17 +466,22 @@ def _comment(result: SendResult, note: str) -> str:
 
 async def _marked(card: dict, target: SendTarget, note: str, result: SendResult, send_key: str) -> SendResult:
     """The card marked sent (board.mark_sent) once the agent has started:
-    whatever its write says, the card was sent, and a write that failed is
-    said in the result's warning, after any the start gave. The card stays
-    taken for the send then, until its held_until (board.reserve_send)."""
-    warnings = [result.warning]
+    whatever its write says, the card was sent, and a write that failed, or
+    what it left as it was (mark_sent's warnings), is said in the result's
+    warning, after any the start gave. After a write that failed the card
+    stays held, its send 'unknown' (board.mark_send_unknown): free again, it
+    would be sent to a second agent."""
+    warnings, unmarked = [result.warning], False
     try:
-        await asyncio.to_thread(board.mark_sent, card["id"], target.board_id, _comment(result, note), send_key)
+        marked = await asyncio.to_thread(board.mark_sent, card["id"], target.board_id, _comment(result, note), send_key)
+        warnings += marked.get("warnings", [])
     except Exception as error:
         logger.warning("Card %s was sent to %s, but it couldn't be updated", card["id"], target.id, exc_info=True)
         warnings.append(f"It was sent, but the card couldn't be updated: {error}")
+        unmarked = True
+        await _unknown(card["id"], send_key, warnings[-1])
     board.record_note(f"Sent “{card['title']}” to {result.label} on {result.place}.")
-    return replace(result, warning=" ".join(warning for warning in warnings if warning))
+    return replace(result, warning=" ".join(warning for warning in warnings if warning), unmarked=unmarked)
 
 
 # ---------- one send per key ----------
@@ -510,7 +558,7 @@ async def _released(card_id: int, send_key: str, *, ended: bool = False) -> bool
 async def _unknown(card_id: int, send_key: str, detail: str) -> None:
     """The send may have started: its row stays, as 'unknown'
     (board.mark_send_unknown). A write that fails leaves it 'sending' until
-    its held_until."""
+    its held_until, when a send to another machine counts as 'unknown'."""
     try:
         await asyncio.to_thread(board.mark_send_unknown, card_id, send_key, detail)
     except Exception:
@@ -537,10 +585,13 @@ async def _unknown_then_forget(card_id: int, send_key: str, detail: str, key: tu
 
 
 async def send_card(card_id: int, target_id: str, note: str, send_key: str, revision: int | None,
-                    peer: str, base_url: str, *, offered: str) -> SendResult:
+                    peer: str, base_url: str, *, offered: str, seen: str = "") -> SendResult:
     """Send the card to the target; raises board.CardNotFound, SendRefused.
     `offered`, the form's record of what each choice it showed resolved to
     (offered()): a target that now resolves to another is refused (CHANGED).
+    `seen`, its record of where the card stood (board.seen_state): a card
+    that moved or was commented on since is refused (SendStale), unless this
+    form's own send holds it; '' checks nothing.
 
     The same (card, send_key) again answers with the first send's result,
     or waits for it while it runs, and starts nothing: a double-click, or a
@@ -568,9 +619,9 @@ async def send_card(card_id: int, target_id: str, note: str, send_key: str, revi
     _sent[key] = (send_transport._now() + SENT_TTL_S, running)
     # In a thread, which goes on if the request goes away meanwhile.
     prepared = asyncio.ensure_future(asyncio.to_thread(_prepared, card_id, target_id, note, revision, peer,
-                                                       base_url, send_key, offered))
+                                                       base_url, send_key, offered, seen))
     try:
-        card, target, note, prompt, retry = await asyncio.shield(prepared)
+        card, target, note, prompt, retry, first_note = await asyncio.shield(prepared)
     except asyncio.CancelledError:
         # Nothing was started: whatever the taking takes is freed once it
         # ends. A repeat of this form waits until then.
@@ -615,7 +666,9 @@ async def send_card(card_id: int, target_id: str, note: str, send_key: str, revi
     except BaseException as error:
         _failed(key, running, error)
         raise
-    return await _kept(key, running, _marked(card, target, note, result, send_key), result)
+    # The message the agent got: the first try's, when that is what started.
+    said = first_note if result.again else note
+    return await _kept(key, running, _marked(card, target, said, result, send_key), result)
 
 
 async def _kept(key: tuple, running: asyncio.Future, marking, result: SendResult) -> SendResult:
@@ -636,7 +689,8 @@ async def _sent_here(card: dict, target: SendTarget, note: str, prompt: str, sen
                      running: asyncio.Future) -> SendResult:
     """Start a chat with Hermes here and wait up to SEND_SESSION_WAIT_S for
     it to send Hermes the prompt: then it is started (the caller marks the
-    card). A chat that ends before that is refused, and the card freed. One
+    card). A chat that ends before that, or whose prompt never reached
+    Hermes (_never_delivered), is refused, and the card freed. One
     that does neither is pending: the card stays held, and _follow_here
     finishes the send when the chat does. So is one whose request goes away
     once the chat is under way; one that goes away before frees the card."""
@@ -658,8 +712,8 @@ async def _sent_here(card: dict, target: SendTarget, note: str, prompt: str, sen
         _later(_hold(card["id"], send_key, target))
         _pending(card, target, note, send_key, key, running, job_id)
         raise
-    if job.get("prompted"):
-        return _taken_here(card, target, job.get("session_id") or "")
+    if job.get("prompted") and not _never_delivered(job):
+        return _taken_here(card, target, job)
     if not job or job.get("done"):
         error = SendRefused(_not_taken(job))
         await asyncio.shield(_later(_refused(card["id"], send_key, key, running, error)))
@@ -715,9 +769,8 @@ async def _follow_here(card: dict, target: SendTarget, note: str, send_key: str,
                 await _hold(card["id"], send_key, target)
                 renewed = time.monotonic()
             await asyncio.sleep(LOCAL_FOLLOW_POLL_S)
-        if job.get("prompted"):
-            result = await _marked(card, target, note, _taken_here(card, target, job.get("session_id") or ""),
-                                   send_key)
+        if job.get("prompted") and not _never_delivered(job):
+            result = await _marked(card, target, note, _taken_here(card, target, job), send_key)
             _settle_pending(key, pending, result)
             return
         reason = _not_taken(job)
@@ -776,8 +829,8 @@ async def check_send(card_id: int, send_key: str, peer: str) -> SendResult:
     machine couldn't close the send: the card stays held).
 
     A check sends nothing: no card, no message, no prompt. A send it finds
-    started is marked as a send is (_marked), once, with no message (the
-    form's isn't kept anywhere), and its result answers that form's key as
+    started is marked as a send is (_marked), once, with the message the
+    send's row kept, and its result answers that form's key as
     a send's does (_sent), so the form sent again starts nothing."""
     card_id = board._card_id(card_id)
     send = await asyncio.to_thread(board.send_of, card_id)
@@ -793,7 +846,10 @@ async def check_send(card_id: int, send_key: str, peer: str) -> SendResult:
     if key in _sent:
         # That form's own send (or another check) is under way or answered: its answer is this one's.
         answer = _sent[key][1]
-        return await asyncio.shield(answer) if isinstance(answer, asyncio.Future) else answer
+        if isinstance(answer, asyncio.Future):
+            return await asyncio.shield(answer)
+        if not answer.unmarked:
+            return answer
     running = asyncio.get_running_loop().create_future()
     _sent[key] = (send_transport._now() + SENT_TTL_S, running)
     try:
@@ -821,7 +877,7 @@ async def check_send(card_id: int, send_key: str, peer: str) -> SendResult:
         _failed(key, running, error)
         raise
     result = _result(card, target, started)
-    return await _kept(key, running, _marked(card, target, "", result, send_key), result)
+    return await _kept(key, running, _marked(card, target, send["note"], result, send_key), result)
 
 
 async def _never_started(card_id: int, send: dict, key: tuple, running: asyncio.Future) -> None:

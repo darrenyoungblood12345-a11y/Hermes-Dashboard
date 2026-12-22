@@ -21,7 +21,7 @@ DB_PATH = DASHBOARD_DATA_DIR / "dashboard.db"
 # CLAUDE_SESSION_COLUMNS, BOARD_CARD_COLUMNS, BOARD_SEND_COLUMNS,
 # BOARD_COLUMN_INDEXES, the backfill in _migrate_schema or the seed change:
 # only a store older than this is created, migrated and seeded again.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # How long a write waits for another writer (an hourly import, a hook report)
 # to finish before it fails with "database is locked". sqlite3's default is 5 s.
@@ -180,9 +180,11 @@ SCHEMA_STATEMENTS = [
     # card (another tab, or the dialog opened again meanwhile) is refused
     # instead of starting it twice. Gone once the card is marked sent or the
     # send failed; a row whose held_until has passed was left by a dashboard
-    # that stopped mid-send, and holds the card no longer. state is 'sending'
+    # that stopped mid-send: it holds the card no longer if it went to Hermes
+    # here, and counts as 'unknown' if it went to another machine. state is 'sending'
     # (and 'unknown', kept for a send whose outcome isn't known); detail is
-    # free text about it. Times are epoch seconds. prior_claim: BOARD_SEND_COLUMNS.
+    # free text about it. Times are epoch seconds. prior_claim, prior_for and
+    # note: BOARD_SEND_COLUMNS.
     """
     CREATE TABLE IF NOT EXISTS board_sends (
         card_id INTEGER PRIMARY KEY,
@@ -197,7 +199,9 @@ SCHEMA_STATEMENTS = [
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL,
         held_until REAL NOT NULL,
-        prior_claim TEXT NOT NULL DEFAULT ''
+        prior_claim TEXT NOT NULL DEFAULT '',
+        prior_for TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT ''
     )
     """,
 ]
@@ -237,6 +241,11 @@ BOARD_SEND_COLUMNS: dict[str, str] = {
     # The claim the card was under when the send took it (services/board.reserve_send),
     # never its token: '' for a row that recorded nothing (schema 7).
     "prior_claim": "TEXT NOT NULL DEFAULT ''",
+    # Who the card was for when the send took it: '' for a row that recorded
+    # nothing (schema 8 and before), since a card is always for someone.
+    "prior_for": "TEXT NOT NULL DEFAULT ''",
+    # The user's message the send went out with, '' for none.
+    "note": "TEXT NOT NULL DEFAULT ''",
 }
 
 # Indexes over those columns. SCHEMA_STATEMENTS run before the columns exist

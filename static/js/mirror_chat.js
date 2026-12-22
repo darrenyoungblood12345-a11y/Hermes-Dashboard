@@ -12,9 +12,24 @@
   // answer for any chat but the one picked last is dropped before it swaps
   // in, whichever order the answers come back in.
   var picked = "";
+  // Where the open chat was being read as its reload (below) came in: its id
+  // and scroll position; null at its end, or for any other load.
+  var reading = null;
 
   function isTranscript(target) {
     return !!target && target.id === TRANSCRIPT;
+  }
+
+  // Loaded again after a sync, which the transcript asks for itself (a pick
+  // is asked for by its row).
+  function isReload(detail) {
+    return !!detail.requestConfig && isTranscript(detail.requestConfig.elt);
+  }
+
+  function openChat() {
+    var transcript = document.getElementById(TRANSCRIPT);
+    var note = transcript && transcript.querySelector("[data-mirror-open]");
+    return note ? note.getAttribute("data-mirror-open") : "";
   }
 
   function requestPath(detail) {
@@ -24,10 +39,8 @@
   // The chat on screen, marked in both lists (the side list, and the phone's),
   // also after a list was loaded again: by the note the transcript ends with.
   function markOpenRows() {
-    var transcript = document.getElementById(TRANSCRIPT);
-    if (!transcript) return;
-    var note = transcript.querySelector("[data-mirror-open]");
-    var open = note ? note.getAttribute("data-mirror-open") : "";
+    if (!document.getElementById(TRANSCRIPT)) return;
+    var open = openChat();
     document.querySelectorAll("[data-mirror-session]").forEach(function (row) {
       var isOpen = !!open && row.getAttribute("data-mirror-session") === open;
       row.classList.toggle("is-open", isOpen);
@@ -45,7 +58,22 @@
 
   document.addEventListener("htmx:beforeSwap", function (e) {
     var detail = e.detail || {};
-    if (isTranscript(detail.target) && picked && requestPath(detail) !== picked) detail.shouldSwap = false;
+    if (!isTranscript(detail.target)) return;
+    if (picked && requestPath(detail) !== picked) detail.shouldSwap = false;
+    // A reload that failed leaves the chat being read as it was.
+    if (isReload(detail) && detail.isError) detail.shouldSwap = false;
+    if (!detail.shouldSwap) return;
+    var box = detail.target;
+    var atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+    reading = isReload(detail) && !atEnd ? { chat: openChat(), top: box.scrollTop } : null;
+  });
+
+  // A sync has ended: the chat on screen is from the copy before it. The
+  // lists and cards load themselves again (hermes_mirror.html).
+  document.addEventListener("agent-synced", function () {
+    if (!picked || !openChat()) return;
+    window.htmx.ajax("GET", picked, { source: "#" + TRANSCRIPT, target: "#" + TRANSCRIPT, swap: "innerHTML" })
+      .then(null, function () {});
   });
 
   document.addEventListener("htmx:afterSwap", function (e) {
@@ -54,8 +82,10 @@
     // with the same detail.target.
     if (e.target !== detail.target) return;
     if (isTranscript(detail.target)) {
-      // A chat is read from its end, as the local agent's opens.
-      detail.target.scrollTop = detail.target.scrollHeight;
+      // A chat is read from its end, as the local agent's opens; one loaded
+      // again, from where it was.
+      detail.target.scrollTop = reading && reading.chat === openChat() ? reading.top : detail.target.scrollHeight;
+      reading = null;
     }
     if (isTranscript(detail.target) || (detail.target && detail.target.id === "mirror-sessions")) markOpenRows();
   });

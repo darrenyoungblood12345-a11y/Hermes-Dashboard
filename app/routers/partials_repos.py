@@ -1,8 +1,10 @@
-"""Repos-page partials: the /repos card grid, and each repo card collapsed or
-expanded with its Overview and Bugs tabs (app/services/repos.py)."""
+"""Repos-page partials: the /repos card grid, each repo card collapsed or
+expanded with its Overview and Bugs tabs (app/services/repos.py), and the
+"Scan now" button as a running scan's poll sees it (app/services/repo_scan.py)."""
 from fastapi import APIRouter, HTTPException, Request
 
 from app.deps import templates
+from app.services import repo_scan
 from app.services.repos import SCAN_TIMES, SCANS_PER_RUN, find_repo, list_repos, valid_name
 
 router = APIRouter(prefix="/partials")
@@ -33,9 +35,29 @@ def _repo_or_gone(request: Request, owner: str, name: str):
 def repos_page_partial(request: Request):
     return templates.TemplateResponse(request, "partials/repos_page.html", {
         **list_repos(),
+        "scan": repo_scan.scan_state(),
         "scan_times": SCAN_TIMES,
         "scans_per_run": SCANS_PER_RUN,
     })
+
+
+def render_scan(request: Request, scan: dict):
+    """The "Scan now" button and its note, as they are now: the answer to a
+    press (actions_repos.py) and to the poll below. `relisted` or `ended`:
+    GitHub was asked afresh, or a scan has ended, so the page loads its list
+    again (templates/repos.html)."""
+    response = templates.TemplateResponse(request, "partials/repos_scan_update.html", {
+        "scan": scan, "scan_times": SCAN_TIMES,
+    })
+    if scan.get("relisted") or scan.get("ended"):
+        response.headers["HX-Trigger"] = "repos-list-changed"
+    return response
+
+
+@router.get("/repos-scan")
+def repos_scan_partial(request: Request):
+    """The poll of a page that shows a scan running: still running, or ended."""
+    return render_scan(request, repo_scan.scan_ended())
 
 
 @router.get("/repos/{owner}/{name}/card")

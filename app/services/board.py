@@ -35,8 +35,8 @@ STATUS_LABELS = {"open": "Open", "claimed": "Claimed", "done": "Done"}
 PRIORITIES = ("high", "normal", "low")
 ANYONE = "anyone"
 YOU = "you"
-# Who can post or pick up besides the Hermes agents. A Hermes agent given one
-# of these ids in agents.json takes its place.
+# Who can post or pick up besides the Hermes agents. A Hermes agent given the
+# id claude or codex in agents.json takes its place (you is reserved).
 FIXED_PEOPLE = (
     {"id": "claude", "label": "Claude Code", "tag": "Claude", "kind": "tool"},
     {"id": "codex", "label": "Codex", "tag": "Codex", "kind": "tool"},
@@ -361,7 +361,10 @@ def create_card(*, create_key: str = "", **fields) -> dict:
     """Post a card. `create_key`, the poster's own key for this post (the New
     card form's, or an agent's): sent again, it answers with the card it
     posted, not a second one. A post whose answer was lost or looked like an
-    error was posted twice when it was sent again."""
+    error was posted twice when it was sent again. Another poster's same key
+    is another key: the store keeps it with who posted it (a newline between
+    them, which neither can hold), and no answer carries it. A card from
+    before that has the key alone, and is its poster's still."""
     unknown = set(fields) - set(CARD_FIELDS)
     if unknown:
         raise ValueError(f"A card has no {sorted(unknown)[0]!r}.")
@@ -372,10 +375,13 @@ def create_card(*, create_key: str = "", **fields) -> dict:
     now = time.time()
     with _writing() as conn:
         if key:
-            posted = conn.execute("SELECT id FROM board_cards WHERE create_key = ?", (key,)).fetchone()
+            own = f"{card['from_agent']}\n{key}"
+            posted = conn.execute(
+                "SELECT id FROM board_cards WHERE create_key = ? OR (create_key = ? AND from_agent = ?) "
+                "ORDER BY create_key = ? DESC", (own, key, card["from_agent"], own)).fetchone()
             if posted:
                 return _require(conn, posted["id"])
-            card["create_key"] = key
+            card["create_key"] = own
         _require_room(conn, _text_bytes(*(card[name] for name in CARD_FIELDS)) + BOARD_ROW_BYTES)
         cursor = conn.execute(
             f"INSERT INTO board_cards ({', '.join(card)}, created_at, updated_at) "
@@ -658,7 +664,8 @@ def release_card(card_id, by: str, token: str = "") -> dict:
 def complete_card(card_id, by: str, comment: str = "", token: str = "") -> dict:
     """Whoever claimed a card (or anyone, for one still open) marks it done,
     with a closing comment if they have one. A claim with a token finishes
-    with it (_hold), which the card keeps, so finishing again is a retry."""
+    with it (_hold), which the card keeps, so finishing again is a retry:
+    the closing comment they already posted isn't posted again."""
     card_id, by = _card_id(card_id), clean_person(by, "who finished the card")
     body = _markdown(comment, COMMENT_CHARS, "A comment")
     now = time.time()
@@ -671,6 +678,10 @@ def complete_card(card_id, by: str, comment: str = "", token: str = "") -> dict:
         if card["status"] != "done":
             _set(conn, card_id, {"status": "done", "claimed_by": by, "claimed_at": card["claimed_at"] or now,
                                  "done_at": now}, now)
+        elif body and conn.execute(
+                "SELECT 1 FROM board_comments WHERE card_id = ? AND author = ? AND body_md = ? AND created_at >= ?",
+                (card_id, by, body, card["done_at"])).fetchone():
+            return card
         if body:
             _insert_comment(conn, card_id, by, body, now)
         return _require(conn, card_id)
@@ -774,6 +785,11 @@ class SendHeld(ValueError):
         self.send = send
 
 
+# Said on a card reassigned while a send of it was on its way or in doubt
+# (mark_sent): in the send's comment, and in what the send answers.
+KEPT_FOR = "The card was reassigned to {who} after it was sent, and that was kept."
+
+
 def _which_claim(conn, card: dict) -> str:
     """Which claim a card is under, as a send's row keeps it (reserve_send)
     to compare when the send ends (mark_sent): 'none' for a card that isn't
@@ -787,24 +803,51 @@ def _which_claim(conn, card: dict) -> str:
     return hashlib.sha256(claim.encode()).hexdigest()
 
 
+def _standing(row, now: float) -> dict:
+    """A send's row as it counts at `now`: a 'sending' one past its
+    held_until was left by a dashboard that stopped mid-send. On another
+    machine the agent may have started all the same, so it counts as
+    'unknown'. A chat with Hermes here stopped with the dashboard, so that
+    row stays as it is, and holds the card no longer (reserve_send)."""
+    send = dict(row)
+    if (send["state"] == "sending" and send["held_until"] <= now
+            and send["target_id"] != agents.local_agent().id):
+        send["state"] = "unknown"
+    return send
+
+
+def seen_state(card: dict) -> str:
+    """What a Send form records of where the card stood when it opened,
+    besides its revision, which a move and a comment leave as it is: a
+    digest of its status and how many comments it has."""
+    return hashlib.sha256(f"{card['status']}\n{card['comment_count']}".encode()).hexdigest()[:16]
+
+
 def reserve_send(card_id, revision: int | None, key: str, *, target_id: str, label: str, place: str,
-                 held_for: float, target_fp: str = "", now: float | None = None) -> dict:
+                 held_for: float, target_fp: str = "", note: str = "", seen: str = "", now: float | None = None) -> dict:
     """Take the card for a send under `key` (services/card_send.py), in one
     write, before its agent is started: refused when the card isn't at
-    `revision` any more (CardChanged, as an Edit form's save is), when it is
+    `revision` any more (CardChanged, as an Edit form's save is), when it
+    moved or was commented on since the form recorded `seen` (seen_state;
+    CardChanged too, but never for a key that holds the card already: the
+    agent it started may have done that; '' checks nothing), when it is
     archived (ValueError), or while another key's send of it is on its way
     (SendHeld). Two Send forms of one card (two tabs, or the dialog opened
     again while a send was on its way) each have a key of their own: only
     the first starts the agent.
 
-    The row records which claim the card is under (_which_claim), so the
-    send ends that claim only (mark_sent). The same key joins its own row,
+    The row records which claim the card is under (_which_claim) and who it
+    is for, so the send ends that claim only, and changes who the card is
+    for only while nobody else has (mark_sent). The same key joins its own row,
     keeping what its first try recorded: a form sent again after the
     dashboard lost its answer (a restart mid-send) starts under the same
-    send id, which the other machine answers with the first start. A
+    send id, which the other machine answers with the first start. So its
+    `note`, the user's message, stays the first try's while the agent is the
+    same: it is the one that agent got if the first try started. A
     'sending' row past its held_until (`held_for` seconds from when it was
     taken, the longest that send can take) was left by a dashboard that
-    stopped mid-send: it is replaced.
+    stopped mid-send: one to Hermes here is replaced, one to another machine
+    is 'unknown' from then on (_standing).
 
     An 'unknown' row (mark_send_unknown: that send may have started) never
     runs out. Its own key joins it only to ask the same agent again
@@ -825,19 +868,27 @@ def reserve_send(card_id, revision: int | None, key: str, *, target_id: str, lab
             raise CardChanged(f"Card {card_id} was edited since revision {revision} (it is at "
                               f"{card['revision']} now): nothing was sent.", card)
         row = conn.execute("SELECT * FROM board_sends WHERE card_id = ?", (card_id,)).fetchone()
+        row = _standing(row, now) if row is not None else None
         mine = row is not None and row["send_key"] == key
+        if seen and not mine and seen != seen_state(card):
+            raise CardChanged(f"Card {card_id} was moved or commented on since the form was opened: nothing was sent.",
+                              card)
         if row is not None and not mine and not (row["state"] == "sending" and row["held_until"] <= now):
-            raise SendHeld(f"Card {card_id} is being sent to {row['label']} on {row['place']}.", dict(row))
+            raise SendHeld(f"Card {card_id} is being sent to {row['label']} on {row['place']}.", row)
         if mine and row["state"] == "unknown":
             if (row["target_id"], row["target_fp"]) != (target_id, target_fp):
-                raise SendHeld(f"Card {card_id} may have started on {row['label']} on {row['place']}.", dict(row))
+                raise SendHeld(f"Card {card_id} may have started on {row['label']} on {row['place']}.", row)
+            # Written now for one that only counted as such: a retry that fails must not free it (release_send).
+            conn.execute("UPDATE board_sends SET state = 'unknown' WHERE card_id = ?", (card_id,))
             return card
         conn.execute(
             "INSERT OR REPLACE INTO board_sends (card_id, send_key, revision, target_id, target_fp, label, place, "
-            "state, detail, created_at, updated_at, held_until, prior_claim) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'sending', '', ?, ?, ?, ?)",
+            "state, detail, created_at, updated_at, held_until, prior_claim, prior_for, note) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'sending', '', ?, ?, ?, ?, ?, ?)",
             (card_id, key, revision, target_id, target_fp, label, place, row["created_at"] if mine else now, now,
-             now + held_for, row["prior_claim"] if mine else _which_claim(conn, card)),
+             now + held_for, row["prior_claim"] if mine else _which_claim(conn, card),
+             row["prior_for"] if mine else card["for_agent"],
+             row["note"] if mine and (row["target_id"], row["target_fp"]) == (target_id, target_fp) else note),
         )
         return card
 
@@ -892,11 +943,11 @@ def mark_send_unknown(card_id, key: str, detail: str, now: float | None = None) 
 
 def send_of(card_id) -> dict | None:
     """The row of the card's send on its way or whose outcome isn't known
-    (reserve_send), or None."""
+    (reserve_send), as it counts now (_standing), or None."""
     card_id = _card_id(card_id)
     with closing(get_dashboard_db_reader()) as conn:
         row = conn.execute("SELECT * FROM board_sends WHERE card_id = ?", (card_id,)).fetchone()
-    return dict(row) if row is not None else None
+    return _standing(row, time.time()) if row is not None else None
 
 
 def drop_send(card_id, key: str) -> bool:
@@ -906,9 +957,11 @@ def drop_send(card_id, key: str) -> bool:
     or it is another send's now)."""
     card_id = _card_id(card_id)
     with _writing() as conn:
-        dropped = conn.execute("DELETE FROM board_sends WHERE card_id = ? AND send_key = ? AND state = 'unknown'",
-                               (card_id, key)).rowcount
-    return dropped > 0
+        row = conn.execute("SELECT * FROM board_sends WHERE card_id = ? AND send_key = ?", (card_id, key)).fetchone()
+        if row is None or _standing(row, time.time())["state"] != "unknown":
+            return False
+        conn.execute("DELETE FROM board_sends WHERE card_id = ?", (card_id,))
+    return True
 
 
 def mark_sent(card_id, for_agent: str, body: str, send_key: str) -> dict:
@@ -920,10 +973,19 @@ def mark_sent(card_id, for_agent: str, body: str, send_key: str) -> dict:
     one stays where it is, and the user's comment `body` says where it went.
     A claim made since (the agent sent to claiming it before the send's
     answer came, Check again much later) is kept, its token and key working.
-    A row from schema 7 recorded no claim: any claim ends, as it did then.
+    A row from schema 7 recorded no claim: only one made by the time the
+    send took the card ends.
+    An assignment made since is kept too: a card given to someone else while
+    the send was on its way or in doubt stays theirs, and the comment and the
+    answer's `warnings` (sentences for the user, not part of the card) say
+    so. A row from schema 8 or before recorded none: the card is for the
+    agent, as it was then.
 
-    One write: a comment refused (the card's comments are at MAX_COMMENTS,
-    or the board or the disk has no room) writes none of it. The revision
+    One write. A comment refused (the card's comments are at MAX_COMMENTS,
+    or the board or the disk has no room) is left out, and `warnings` says
+    so: the agent has started, and a card that didn't say who it is for, or
+    whose send never ended, would be sent again. Who it is for is a few
+    bytes, and is written whatever room there is. The revision
     moves on, as a reassign's does, so an Edit form opened before the send
     can't put back who the card was for, and a second Send form opened
     before it is refused as out of date. The send's row (reserve_send) ends
@@ -939,17 +1001,26 @@ def mark_sent(card_id, for_agent: str, body: str, send_key: str) -> dict:
         card = _require(conn, card_id)
         if card["archived_at"] is not None:
             raise ValueError("Take the card out of the archive first.")
-        held = conn.execute("SELECT send_key, prior_claim FROM board_sends WHERE card_id = ?", (card_id,)).fetchone()
+        held = conn.execute("SELECT * FROM board_sends WHERE card_id = ?", (card_id,)).fetchone()
         if held is None or held["send_key"] != send_key:
             raise ValueError("This send held the card longer than it may, and another send of it took its place.")
-        _require_room(conn, _growth(conn, card_id, {"for_agent": for_agent}))
-        values = {"for_agent": for_agent, "revision": card["revision"] + 1}
-        if card["status"] == "claimed" and held["prior_claim"] in ("", _which_claim(conn, card)):
+        values, warnings = {"revision": card["revision"] + 1}, []
+        if held["prior_for"] in ("", card["for_agent"]):
+            values["for_agent"] = for_agent
+        elif card["for_agent"] != for_agent:
+            warnings.append(KEPT_FOR.format(who=person(card["for_agent"])["label"]))
+            body = "\n\n".join((body, *warnings))
+        same_claim = (held["prior_claim"] == _which_claim(conn, card) if held["prior_claim"]
+                      else (card["claimed_at"] or 0) <= held["created_at"])
+        if card["status"] == "claimed" and same_claim:
             values.update(moved(card, "open", YOU, now))
         _set(conn, card_id, values, now)
-        _insert_comment(conn, card_id, YOU, body, now)
+        try:
+            _insert_comment(conn, card_id, YOU, body, now)
+        except ValueError as error:  # refused before it wrote anything
+            warnings.append(f"The card couldn't take the comment about this send: {error}")
         conn.execute("DELETE FROM board_sends WHERE card_id = ?", (card_id,))
-        return _require(conn, card_id)
+        return {**_require(conn, card_id), "warnings": warnings}
 
 
 # ---------- what the page shows ----------

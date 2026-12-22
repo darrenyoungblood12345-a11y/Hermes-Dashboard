@@ -32,7 +32,9 @@ and only its admission names the job (cron_run_sql).
 import logging
 import re
 import sqlite3
+import threading
 import time
+from collections import Counter
 from datetime import datetime
 
 from app.agent_context import Agent, current_agent
@@ -112,6 +114,11 @@ OVERDUE_GRACE_S = 10 * 60
 ACTION_NOTE_TTL_S = 5 * 60
 
 _last_action: dict | None = None
+_last_action_lock = threading.Lock()
+
+
+# Why an action on an ambiguous job (parse_cron_list) is refused.
+AMBIGUOUS_JOB = "that id is listed more than once, so it isn't clear which job it is"
 
 
 def _time_value(value: str) -> str:
@@ -168,6 +175,7 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
                 "needs_attention": False,
                 # Hermes printed `Overdue:` for the next run (is_overdue).
                 "hermes_overdue": False,
+                "ambiguous": False,
                 # The cache can serve the list long after the CLI made it.
                 "listed_at": listed_at,
             }
@@ -209,6 +217,12 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
     for job in jobs:
         if job["state"] in UNSCHEDULED_STATES:
             job["needs_attention"] = False
+    # A failed script's output can hold a job listing of its own, which reads
+    # as jobs here. Of an id that is listed twice, nothing tells which row is
+    # the job: none of them can be acted on.
+    listed = Counter(job["id"] for job in jobs)
+    for job in jobs:
+        job["ambiguous"] = listed[job["id"]] > 1
     return jobs
 
 
@@ -342,10 +356,11 @@ def mirror_cron_jobs(agent: Agent) -> list[dict]:
     printed at the last sync (the copy's cron_list.txt): none when nothing
     was copied. To look at: `read_only`, so the card gives them no buttons.
 
-    They are as of that sync, however long ago: never "outdated" (which
-    would have the card ask again every 2 s for a list only a sync brings),
-    and overdue only if they were when the list was made, not for the time a
-    sleeping laptop has been away since."""
+    They are as of when that list was made, however long ago (a later sync
+    may have kept it): never "outdated" (which would have the card ask again
+    every 2 s for a list only a sync brings), and overdue only if they were
+    when the list was made, not for the time a sleeping laptop has been away
+    since."""
     from app.services import agent_sync
 
     try:
@@ -353,7 +368,7 @@ def mirror_cron_jobs(agent: Agent) -> list[dict]:
     except OSError:
         return []
     status = agent_sync.sync_status(agent)
-    listed_at = status.get("collected_at") or status.get("synced_at") or time.time()
+    listed_at = status.get("cron_listed_at") or status.get("collected_at") or status.get("synced_at") or time.time()
     jobs = []
     for job in parse_cron_list(output, listed_at):
         shown = _job_as_of(job, listed_at)
@@ -388,11 +403,36 @@ def _job_as_of(job: dict, now: float) -> dict:
     return {**job, "outdated": False, "overdue": is_overdue(job, now)}
 
 
-def record_cron_action(message: str, ok: bool, job_id: str = "", action: str = "") -> None:
+class CronAttempt:
+    """One press of an action whose outcome can come in twice: a run's
+    "Started a run of", and its failure once it was left running."""
+
+    def __init__(self) -> None:
+        self.recorded = False
+        self.failed_late = False
+
+
+def record_cron_action(
+    message: str, ok: bool, job_id: str = "", action: str = "",
+    attempt: CronAttempt | None = None, late_failure: bool = False,
+) -> None:
     """Remember an action's outcome for the card's note. The job and action
-    let the card tell when the note stands in for a removed job's button."""
+    let the card tell when the note stands in for a removed job's button.
+    An attempt's `late_failure` replaces that attempt's own note, never a
+    newer action's; the attempt's first outcome, recorded after it, is
+    dropped."""
     global _last_action
-    _last_action = {"message": message, "ok": ok, "job_id": job_id, "action": action, "at": time.time()}
+    with _last_action_lock:
+        if attempt is not None:
+            if late_failure:
+                if attempt.recorded and (_last_action is None or _last_action["attempt"] is not attempt):
+                    return
+                attempt.failed_late = True
+            elif attempt.failed_late:
+                return
+            attempt.recorded = True
+        _last_action = {"message": message, "ok": ok, "job_id": job_id, "action": action, "at": time.time(),
+                        "attempt": attempt}
 
 
 def recent_cron_action() -> dict | None:

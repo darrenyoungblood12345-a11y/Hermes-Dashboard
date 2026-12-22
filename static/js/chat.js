@@ -1696,7 +1696,8 @@
       endReasoning(turn, "stopped");
       if (retry) retry.hidden = false;
       adoptSessionId(data.session_id);
-      markChatSeen(data.session_id);
+      showsChatUpTo(data.session_id, data.seen_at);
+      markChatSeen(data.session_id, data.seen_at);
       if (shouldStick) scrollBottom();
       else showNewResponseIndicator(turn, retry || runPanel);
       notifySessionsUpdated();
@@ -1810,6 +1811,14 @@
       upsertToolRow(turn, data);
       showToolActivity();
       if (shouldStick) scrollBottom();
+    });
+    // Its message was reworded while it waited (/queue edit, maybe in another
+    // tab): the bubble above the turn says what Hermes is sent.
+    es.addEventListener("user_text", function (e) {
+      var data = parseEventData(e) || {};
+      var user = turn.previousElementSibling;
+      var body = user && user.matches && user.matches(".msg.user") ? user.querySelector(".msg-body") : null;
+      if (body && typeof data.text === "string") body.textContent = data.text;
     });
     // A /steer sent while this run works: Hermes has it, and reads it after
     // the run's next tool call. The timeline shows where it went in.
@@ -1926,7 +1935,8 @@
         else window.setTimeout(function () { runPanel.open = false; }, 550);
       }
       adoptSessionId(parseEventData(e).session_id);
-      markChatSeen(parseEventData(e).session_id);
+      showsChatUpTo(ended.session_id, ended.seen_at);
+      markChatSeen(ended.session_id, ended.seen_at);
       notifySessionsUpdated();
       fillRemovedMessage(parseEventData(e));
       reloadAfterHistoryCommand(turn, parseEventData(e).session_id);
@@ -2232,6 +2242,7 @@
     if (sessionInput) {
       sessionInput.value = "";
       delete sessionInput.dataset.pendingJob;
+      delete sessionInput.dataset.seenAt;
     }
     clearProjectContext();
     // So does a Daily Overview hand-off: only a send in the chat it was handed
@@ -4379,9 +4390,69 @@
     if (!postsChatMessage(elt)) return;
     var sentFrom = chatAtSend();
     var input = elt.matches("form.chat-input") && chatInput();
-    if (input) sentFrom.text = input.value;
+    if (input) {
+      sentFrom.text = input.value;
+      nameSubmission(sentFrom, e.detail.parameters);
+    }
     chatOfRequest.set(e.detail, sentFrom);
   });
+
+  // Each send from the box has a name of its own (submission_id), and
+  // /chat/send runs a name once. A send that got no answer, or a server
+  // error, may have gone in all the same: these keep their names, so the same
+  // message sent again (text, files and chat) is known there as that send.
+  // Only for a short while, and only until the chat answers another send: the
+  // same words after that are a new message.
+  var lostSends = [];
+  var LOST_SEND_MS = 2 * 60 * 1000;
+  // A /stop stops what runs when it is sent: each one is a new one.
+  var STOP_COMMAND = /^\s*\/stop(?:\s|$)/i;
+
+  function randomName() {
+    var name = "";
+    // crypto.randomUUID needs HTTPS, which the dashboard may not have.
+    var random = window.crypto && window.crypto.getRandomValues ? window.crypto.getRandomValues(new Uint8Array(16)) : null;
+    for (var i = 0; i < 16; i++) {
+      var byte = random ? random[i] : Math.floor(Math.random() * 256);
+      name += (byte < 16 ? "0" : "") + byte.toString(16);
+    }
+    return name;
+  }
+
+  function nameSubmission(sentFrom, parameters) {
+    var uploads = window.HermesChatFiles ? window.HermesChatFiles.uploads() : [];
+    sentFrom.files = uploads.map(function (upload) { return upload.id; }).join(" ");
+    var lost = !STOP_COMMAND.test(sentFrom.text) && lostSends.filter(function (send) {
+      return Date.now() - send.lostAt < LOST_SEND_MS && send.text === sentFrom.text && send.files === sentFrom.files &&
+        sentFromChatOnScreen(send);
+    })[0];
+    sentFrom.submission = lost ? lost.submission : randomName();
+    parameters.submission_id = sentFrom.submission;
+  }
+
+  document.body.addEventListener("htmx:afterRequest", function (e) { settleSubmission(e.detail || {}); });
+
+  // No htmx event about a send whose page was left meanwhile (hx-boost)
+  // reaches the body: its own request says how it ended.
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    var detail = e.detail || {};
+    if (!detail.xhr || !detail.requestConfig || !chatOfRequest.has(detail.requestConfig)) return;
+    detail.xhr.addEventListener("loadend", function () { settleSubmission(detail); });
+  });
+
+  function settleSubmission(detail) {
+    var sentFrom = detail.requestConfig && chatOfRequest.get(detail.requestConfig);
+    if (!sentFrom || !sentFrom.submission) return;
+    var status = detail.xhr ? detail.xhr.status : 0;
+    var answered = status > 0 && status < 500;
+    lostSends = lostSends.filter(function (send) {
+      var sameChat = send.chat === sentFrom.chat || (!!send.conversation && send.conversation === sentFrom.conversation);
+      return send.submission !== sentFrom.submission && !(answered && sameChat);
+    });
+    if (answered) return;
+    sentFrom.lostAt = Date.now();
+    lostSends.push(sentFrom);
+  }
 
   // A note about a send, in the status line under the chat box, where it
   // takes the place of the slash command menu. The next command status (a
@@ -4471,6 +4542,9 @@
     return !!input && input.value === sentFrom.text;
   }
 
+  // What lostSends is good for, as the user is told it.
+  var REPEAT_IS_SAFE = " If it is the next message you send here, within 2 minutes, it won't run twice.";
+
   // A send or Retry the dashboard never answered, or answered with a server
   // error (its card reads "Couldn't load this section"), says so in the chat
   // the way a busy chat's 409 does. A message the box no longer holds is in
@@ -4483,9 +4557,10 @@
     bubble.setAttribute("role", "alert");
     var sentFrom = chatOfRequest.get(detail.requestConfig);
     var what = !detail.requestConfig.elt.matches("form.chat-input") ?
-      " The retry was not sent — use Retry again " + when + "." : sentTextInBox(sentFrom) ?
-      " Your message was not sent — it's still in the box, so send it again " + when + "." :
-      " Your message was not sent — it's in the note under the box: put it back and send it again " + when + ".";
+      " The retry may not have been sent. Use Retry again " + when + ": it is safe to." : sentTextInBox(sentFrom) ?
+      " Your message may not have been sent. It's still in the box: send it again " + when + "." + REPEAT_IS_SAFE :
+      " Your message may not have been sent. It's in the note under the box: put it back and send it again " + when +
+        "." + REPEAT_IS_SAFE;
     appendTextElement(bubble, "div", "msg-body", problem + what);
     msgs.appendChild(bubble);
     scrollBottom();
@@ -4598,7 +4673,7 @@
       // later pick never shows them), and only in a chat it continues. htmx
       // fires afterSwap on each element the swap put in, out-of-band ones
       // included: this says so once, for the chat box itself.
-      if (e.target === root) markChatSeen(chatSessionId());
+      if (e.target === root) markChatSeen(chatSessionId(), chatShownUpTo());
     }
     initChatCommandAutofill(root);
     if (shouldScrollAfterChatSwap(root)) scrollBottom();
@@ -5076,12 +5151,16 @@
   // /undo: Hermes names the message it took out ("Removed message: …"), and
   // the turn's done says which (fill): it goes back in the chat box to edit
   // and send again, as in Hermes's own apps, unless the box holds a draft or
-  // another chat is on screen by now.
+  // another chat is on screen by now. Its files go back beside the box.
   function fillRemovedMessage(data) {
-    if (!data || typeof data.fill !== "string" || !data.fill) return;
+    if (!data || typeof data.fill !== "string") return;
+    var files = Array.isArray(data.files) ? data.files : [];
+    if (!data.fill && !files.length) return;
     if (!data.session_id || chatSessionId() !== data.session_id) return;
     var box = chatInput();
     if (!box || !BLANK_TEXT.test(box.value)) return;
+    if (files.length && window.HermesChatFiles) window.HermesChatFiles.restore(files);
+    if (!data.fill) return;
     fillChatInput(box, data.fill);
     showPrefillPreview(box);
   }
@@ -5284,12 +5363,33 @@
 
   window.__chatOwnerTurns = { show: showOwnerTurns };
 
-  // The user has seen the chat on screen as it is now: its unread mark goes,
+  // Up to when the chat on screen shows its replies, by the server's clock:
+  // its history's time (data-seen-at, chat_messages.html), then the end of
+  // each run that ended on screen. Kept on #chat-session-id, so it goes with
+  // the chat.
+  function chatShownUpTo() {
+    var field = document.getElementById("chat-session-id");
+    return (field && field.dataset.seenAt) || "";
+  }
+
+  function showsChatUpTo(sessionId, at) {
+    if (!sessionId || !at || chatSessionId() !== sessionId) return;
+    if (at > Number(chatShownUpTo())) document.getElementById("chat-session-id").dataset.seenAt = String(at);
+  }
+
+  // Says so to the server: a promise, done once it is answered or failed, or
+  // null when there is nothing to say.
+  function postChatSeen(sessionId, at) {
+    if (!sessionId || !window.fetch || document.hidden) return null;
+    var options = { method: "POST" };
+    if (at) options.body = new URLSearchParams({ at: String(at) });
+    return window.fetch("/chat/sessions/" + encodeURIComponent(sessionId) + "/seen", options).catch(function () {});
+  }
+
+  // The user has seen the chat on screen, up to *at*: its unread mark goes,
   // also from the row that lists it by its compression tip.
-  function markChatSeen(sessionId) {
-    if (!sessionId || !window.fetch || document.hidden) return;
-    window.fetch("/chat/sessions/" + encodeURIComponent(sessionId) + "/seen", { method: "POST" })
-      .catch(function () {});
+  function markChatSeen(sessionId, at) {
+    if (!postChatSeen(sessionId, at)) return;
     var rows = sessionStates.chat === sessionId && Array.isArray(sessionStates.chat_rows) ? sessionStates.chat_rows : [];
     var cleared = 0;
     [sessionId].concat(rows).forEach(function (sid) {
@@ -5570,8 +5670,12 @@
   // replies (the server refuses it too).
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return;
-    markChatSeen(chatSessionId());
-    pollSessionStates();
+    // What came while the tab was away is not in the transcript on screen:
+    // the server hears only of what is, and says itself what is unread.
+    // Asked before it has heard, it would call what is on screen unread.
+    var told = postChatSeen(chatSessionId(), chatShownUpTo());
+    if (told) told.then(pollSessionStates);
+    else pollSessionStates();
   });
 
   document.addEventListener("DOMContentLoaded", function () {

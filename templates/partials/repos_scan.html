@@ -1,0 +1,21 @@
+{# The Repos page's "Scan now" (app/services/repo_scan.py): starts Hermes's
+   repo-bug-scan cron job, unless a scan is running or no repo is new or
+   changed. While one runs the button is off and this asks every few seconds
+   whether it has ended (/partials/repos-scan). A press answers with this and
+   with the note under the summary (repos_scan_update.html). hx-sync drops a
+   second press while the first is on its way; the server refuses one that
+   gets through all the same. No hx-disabled-elt: it blurs the button, and
+   the id hands focus to the new one after the swap. #}
+<div class="projects-head-actions" id="repos-scan"{% if scan.running %}
+     hx-get="/partials/repos-scan" hx-trigger="every {{ scan.poll_s }}s" hx-swap="outerHTML"{% endif %}>
+  {% if scan.running %}
+  <button class="btn btn-primary" id="repos-scan-now" disabled
+          title="A scan is running: a second one can't start until it finishes">Scanning…</button>
+  {% else %}
+  <button class="btn btn-primary" id="repos-scan-now" hx-post="/actions/repos/scan"
+          hx-target="#repos-scan" hx-swap="outerHTML" hx-sync="#repos-scan:drop"
+          title="Have Hermes scan the new and changed repos now, instead of at {{ scan_times }}">
+    <span class="repos-scan-idle">Scan now</span><span class="repos-scan-busy" hidden>Checking…</span>
+  </button>
+  {% endif %}
+</div>

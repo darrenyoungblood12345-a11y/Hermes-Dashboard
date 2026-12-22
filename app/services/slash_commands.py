@@ -723,7 +723,7 @@ def _cron_action_markdown(subcommand: str, ref: str, text: str, confirm: str) ->
     token when it asks first). A removal asks first; its button sends *text*
     again with the token (take_confirmation)."""
     from app.routers.actions import perform_cron_action
-    from app.services.tasks import get_cron_jobs
+    from app.services.tasks import AMBIGUOUS_JOB, get_cron_jobs
 
     action = CRON_JOB_ACTIONS[subcommand]
     if not ref:
@@ -756,6 +756,12 @@ def _cron_action_markdown(subcommand: str, ref: str, text: str, confirm: str) ->
             f"## No cron job {_markdown_code(ref)}",
             "",
             "No cron job has that id or name. `/cron list` shows them. Nothing was changed.",
+        ]), ""
+    if job.get("ambiguous"):
+        return "\n".join([
+            "## Cron job not changed",
+            "",
+            f"Couldn't {action} {_markdown_code(job['id'])}: {AMBIGUOUS_JOB}. Nothing was changed.",
         ]), ""
     name = job.get("name") or job["id"]
     # The question is about this job: its answer removes it, and nothing else
@@ -1072,6 +1078,53 @@ def _queued_line(index: int, job: dict) -> str:
     return f"{index}. {text}{sent}"
 
 
+# The job ids each chat was last shown with numbers (/queue list and move), by
+# session: what `/queue rm 2` means by 2. For the last QUEUES_SHOWN_MAX chats;
+# read and changed on the event loop only, as the queues are.
+QUEUES_SHOWN_MAX = 200
+_queues_shown: dict[str, list[str]] = {}
+
+
+def _queue_was_shown(session_id: str, queued: list[dict]) -> None:
+    _queues_shown.pop(session_id, None)
+    if queued:
+        _queues_shown[session_id] = [job["job_id"] for job in queued]
+        if len(_queues_shown) > QUEUES_SHOWN_MAX:
+            del _queues_shown[next(iter(_queues_shown))]
+
+
+def _stale_number_markdown(session_id: str, queued: list[dict], *numbers: int | None) -> str:
+    """The answer when one of *numbers* isn't the message the chat was last
+    shown under it (one ran, or was removed or added since): the queue as it
+    is now. "" when they still are, or no numbers were shown."""
+    shown = _queues_shown.get(session_id)
+    if shown is None:
+        return ""
+
+    def named(job_ids: list[str], number: int | None) -> str | None:
+        return job_ids[number - 1] if number is not None and 1 <= number <= len(job_ids) else None
+
+    current = [job["job_id"] for job in queued]
+    if all(named(shown, number) == named(current, number) for number in numbers):
+        return ""
+    _queue_was_shown(session_id, queued)
+    if not queued:
+        return "\n".join([
+            "## The queue has changed",
+            "",
+            "Nothing was changed: the messages listed before ran or were removed. Nothing is queued in this chat now.",
+        ])
+    return "\n".join([
+        "## The queue has changed",
+        "",
+        "Nothing was changed, because the numbers have moved since they were last shown. The queue is now:",
+        "",
+        *(_queued_line(index, job) for index, job in enumerate(queued, 1)),
+        "",
+        "Send the command again with a number from this list.",
+    ])
+
+
 def run_queue_command(verb: str, rest: str, session_id: str) -> str:
     """Answer `/queue <verb> <rest>` from the chat's own queue: the turns
     waiting in *session_id* behind its running one ("" for a new chat whose
@@ -1085,6 +1138,7 @@ def run_queue_command(verb: str, rest: str, session_id: str) -> str:
 
     queued = chat.queued_session_jobs(session_id) if session_id else []
     if verb in {"list", "ls", "show"}:
+        _queue_was_shown(session_id, queued)
         if not queued:
             return "\n".join([
                 "## Nothing queued",
@@ -1102,6 +1156,7 @@ def run_queue_command(verb: str, rest: str, session_id: str) -> str:
     if verb == "clear":
         kept = sum(1 for job in queued if job.get("adopted_prompt") is not None)
         removed = chat.clear_queued_jobs(session_id) if session_id else 0
+        _queues_shown.pop(session_id, None)
         lines = [
             "## Queue cleared" if removed else "## Nothing to clear",
             "",
@@ -1119,6 +1174,8 @@ def run_queue_command(verb: str, rest: str, session_id: str) -> str:
                 f"Usage: `/queue {verb} <N>`. `/queue list` numbers the queued messages.",
             ])
         index = chat.list_number(number)
+        if stale := _stale_number_markdown(session_id, queued, index):
+            return stale
         if index is None or not 1 <= index <= len(queued):
             return _no_queued_message_markdown(number, len(queued))
         job = queued[index - 1]
@@ -1173,6 +1230,8 @@ def _queue_edit_markdown(verb: str, rest: str, session_id: str, queued: list[dic
     index, text = chat.list_number(bits[0]), bits[1].strip()
     if text.startswith("/"):
         return _slash_prompt_markdown("/queue")
+    if stale := _stale_number_markdown(session_id, queued, index):
+        return stale
     if index is None or not 1 <= index <= len(queued):
         return _no_queued_message_markdown(bits[0], len(queued))
     status = chat.edit_queued_job(queued[index - 1]["job_id"], session_id, text)
@@ -1202,6 +1261,8 @@ def _queue_move_markdown(rest: str, session_id: str, queued: list[dict]) -> str:
             "Usage: `/queue move <from> <to>`. `/queue list` numbers the queued messages.",
         ])
     source, destination = chat.list_number(bits[0]), chat.list_number(bits[1])
+    if stale := _stale_number_markdown(session_id, queued, source, destination):
+        return stale
     if source is None or destination is None:
         status = "out_of_range"  # more digits than a queue's numbers have
     else:
@@ -1220,6 +1281,7 @@ def _queue_move_markdown(rest: str, session_id: str, queued: list[dict]) -> str:
             "that is starting, where it is: move the ones behind it, or remove one with `/queue rm N`.",
         ])
     moved = chat.queued_session_jobs(session_id)
+    _queue_was_shown(session_id, moved)
     return "\n".join([
         f"## Moved queued message {source} to {destination}",
         "",

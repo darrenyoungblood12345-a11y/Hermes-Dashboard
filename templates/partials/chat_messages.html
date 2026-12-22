@@ -12,7 +12,8 @@
   View only: Hermes can't continue this {{ view_only_source }} session from the dashboard. Your next message starts a new chat.
 </div>
 {% endif %}
-<input type="hidden" id="chat-session-id" name="session_id" value="{{ session_id }}" hx-swap-oob="true">
+{# data-seen-at: the server's time just before it read this transcript, up to which the chat is read once it is on screen (chat.js markChatSeen). #}
+<input type="hidden" id="chat-session-id" name="session_id" value="{{ session_id }}" hx-swap-oob="true"{% if session_id and seen_at %} data-seen-at="{{ seen_at }}"{% endif %}>
 <input type="hidden" id="chat-project-context" name="project" value="" hx-swap-oob="true">
 <div id="chat-project-badge" hidden hx-swap-oob="true"></div>
 <input type="hidden" id="chat-daily-action" name="daily_action" value="" hx-swap-oob="true">

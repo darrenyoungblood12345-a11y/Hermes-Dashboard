@@ -29,6 +29,7 @@ import unicodedata
 from contextlib import suppress
 from pathlib import Path
 
+from app import settings
 from app.agent_context import current_agent
 from app.config import DASHBOARD_DATA_DIR
 from app.services import disk_space
@@ -517,6 +518,11 @@ _WRAPPERS = "`\"'*_"
 _TRAILING = ".,;:!?)]}" + _WRAPPERS
 # A name with spaces written without quotes: this many more words are tried.
 _MAX_NAME_WORDS = 8
+# A name's extension, for a file that can't be looked for. One of digits alone
+# is none: "v1.2", "3.5 MB".
+_FILE_EXTENSION_RE = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,10}$")
+# What ends a sentence or a part of one: the words after it are no file name.
+_SENTENCE_ENDS = tuple(",.;:!?")
 # What a line is once its tag is lifted out, when the tag was all it said.
 _EMPTY_LINE = " \t-*•"
 # Never offered, whoever asks: where credentials live (Hermes's own list for
@@ -545,8 +551,14 @@ def _unquoted_path(line: str, start: int, raw: str) -> tuple[str, int]:
     """(the path, where it ends in *line*) of a tag written without quotes:
     as written when that is a file; else without the punctuation the sentence
     put after it; else with the next words of the line, for a name that has
-    spaces. A file that isn't there is named as written, less the punctuation."""
+    spaces. A file that isn't there is named as written, less the punctuation.
+
+    A mirror's reply names a file of its own machine, which can't be looked
+    for from here (one at the same path on this disk is another file): there
+    a name with no extension goes on to the next word that ends in one."""
     trimmed = raw.rstrip(_TRAILING)
+    if current_agent().is_mirror:
+        return _unquoted_path_by_syntax(line, start, raw, trimmed)
     for candidate in dict.fromkeys((raw, trimmed)):
         if _is_file(candidate):
             return candidate, start + len(candidate)
@@ -560,6 +572,25 @@ def _unquoted_path(line: str, start: int, raw: str) -> tuple[str, int]:
         for candidate in dict.fromkeys((extended, extended.rstrip(_TRAILING))):
             if _is_file(candidate):
                 return candidate, start + len(candidate)
+    return trimmed, start + len(trimmed)
+
+
+def _unquoted_path_by_syntax(line: str, start: int, raw: str, trimmed: str) -> tuple[str, int]:
+    """_unquoted_path's answer from the text alone. A guess: a name with
+    spaces and no extension is cut at its first one. A name goes on neither
+    past a word that ends in a sentence's punctuation nor into a web address."""
+    extended, cursor = raw, start + len(raw)
+    for _ in range(_MAX_NAME_WORDS + 1):
+        candidate = extended.rstrip(_TRAILING)
+        if _FILE_EXTENSION_RE.search(candidate):
+            return candidate, start + len(candidate)
+        if extended.rstrip(")]}" + _WRAPPERS).endswith(_SENTENCE_ENDS):
+            break
+        word = _NEXT_WORD_RE.match(line, cursor)
+        if word is None or MEDIA_TAG in word.group(0) or "://" in word.group(0):
+            break
+        extended += word.group(0)
+        cursor = word.end()
     return trimmed, start + len(trimmed)
 
 
@@ -619,6 +650,21 @@ def extract_reply_files(text: str) -> tuple[str, list[str]]:
     return "\n".join(lines), list(dict.fromkeys(paths))
 
 
+def _is_hermes_secret(root: Path, path: Path) -> bool:
+    """Whether *path* is one of _DENIED_HERMES_FILES of the Hermes home
+    *root* or of a profile in it. Compared as files, not by name: the home,
+    a profile or the file itself may be a symlink to somewhere else."""
+    folders = [root]
+    with suppress(OSError):
+        folders += (root / "profiles").iterdir()
+    for folder in folders:
+        for name in _DENIED_HERMES_FILES:
+            with suppress(OSError):
+                if os.path.samefile(folder / name, path):
+                    return True
+    return False
+
+
 def _denied(path: Path) -> bool:
     """Whether *path* (resolved) is somewhere no download link is made for."""
     text = str(path)
@@ -629,8 +675,13 @@ def _denied(path: Path) -> bool:
         parts = path.relative_to(home).parts
         if parts and (parts[0] in _DENIED_HOME_PARTS or (len(parts) == 1 and parts[0] in _DENIED_HOME_FILES)):
             return True
-        if len(parts) == 2 and parts[0] == ".hermes" and parts[1] in _DENIED_HERMES_FILES:
-            return True
+    hermes_home = settings.hermes_home()
+    roots = {home / ".hermes", hermes_home}
+    # A home that is itself a profile (<base>/profiles/<name>): the base's own too.
+    roots.update(folder.parent.parent for folder in (hermes_home, hermes_home.resolve())
+                 if folder.parent.name == "profiles")
+    if any(_is_hermes_secret(root, path) for root in roots):
+        return True
     # The key, and a draft of it (_make_key) a crash left behind.
     return path.name.startswith(SECRET_FILE)
 
@@ -753,7 +804,8 @@ def agent_file(token: str) -> tuple[Path, os.stat_result] | None:
 
 def reply_files(paths: list[str]) -> list[dict]:
     """What a reply's cards show for the paths its tags named: a file with
-    its size and link, or (gone, a folder, somewhere denied) only its name.
+    its size and link, or (gone, a folder, somewhere denied, no key to sign
+    its link with) only its name.
     A mirror's reply names files on its agent's own machine: never a link,
     which would be to whatever file sits at the same path on this one."""
     agent = current_agent()
@@ -770,9 +822,17 @@ def reply_files(paths: list[str]) -> list[dict]:
             files.append({"name": os.path.basename(path), "available": False, "size_label": "", "href": ""})
             continue
         real, result = offered
+        try:
+            token = file_token(real)
+        except OSError:
+            # The signing key can't be read or made (_secret): the reply is
+            # still shown, live and in the chat's history.
+            files.append({"name": real.name, "available": False, "size_label": "", "href": "",
+                          "note": "its download link couldn't be made"})
+            continue
         files.append({
             "name": real.name, "available": True, "size_label": human_size(result.st_size),
-            "href": f"/chat/files/agent/{file_token(real)}",
+            "href": f"/chat/files/agent/{token}",
         })
     return files
 

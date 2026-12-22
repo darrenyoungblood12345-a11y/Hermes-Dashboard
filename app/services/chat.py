@@ -54,6 +54,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
+from app import settings
 from app.agent_context import require_local
 from app.config import load_config_yaml
 from app.hermes_cli import HERMES_BIN
@@ -796,7 +797,7 @@ class _AcpBridge:
             # PATH, SHELL, TERM and USER, so `systemctl --user`
             # (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS), git/ssh
             # (SSH_AUTH_SOCK) and LANG broke in chat.
-            env={**os.environ, "HERMES_HOME": str(Path.home() / ".hermes")},
+            env={**os.environ, "HERMES_HOME": str(settings.hermes_home())},
             # stderr=None: the child inherits the dashboard's stderr, so its
             # logs land with the dashboard's own: in the journal under both
             # the prod unit (journalctl --user -u hermes-os-dashboard) and
@@ -1212,10 +1213,8 @@ async def _prompt_until_stalled(bridge, conn, job: dict, session_id: str, prompt
                     break
             # Look again at least every PROMPT_TIMEOUT_S: once a quiet tool
             # call ends, the turn's shorter limit applies again from then. A
-            # Stop that can't reach the prompt is waited on no more.
-            watched = {prompt}
-            if not stop.done():
-                watched.add(stop)
+            # Stop that can't reach the prompt goes out as soon as it can.
+            watched = {prompt, job["stop_unreachable"] if stop.done() else stop}
             if receive is not None:
                 watched.add(receive)
             await asyncio.wait(
@@ -1646,6 +1645,7 @@ async def _run_success_callback(job: dict) -> None:
 
 def _mark_done(job: dict) -> None:
     """Mark *job* done, and start its JOB_TTL_S from now."""
+    job["finished_at"] = time.time()  # the clock Hermes stores its replies by
     job["finished"] = time.monotonic()
     job["done"] = True
 
@@ -2205,6 +2205,8 @@ def _apply_failure(job: dict, failure: TurnFailure, session_id: str) -> None:
         job["command_refused"] = failure.code
         return
     job["error"] = failure.message
+    # What a card's send reads: whether Hermes ever got the prompt (card_send._never_delivered).
+    job["error_code"] = failure.code
     if failure.refuses_session:
         # Hermes won't continue the session from here: the same prompt there
         # would be refused the same way (see _retryable_job).
@@ -2703,16 +2705,20 @@ def _adopt_steer_prompt(running: dict, prompt: asyncio.Future, ack: asyncio.Futu
 def _mark_stop_unreachable(running: dict, ack: asyncio.Future) -> None:
     """*running* can't be stopped from here: a /steer of it is Hermes's
     newest prompt on the session (_adopt_steer_prompt), until Hermes answers
-    the steer after all (it was only slow, and the run has it)."""
-    running["stop_unreachable"] = True
+    the steer after all (it was only slow, and the run has it). The mark is a
+    future, done once it is taken off: a Stop pressed before waits on it
+    (_prompt_until_stalled)."""
+    if not running.get("stop_unreachable"):
+        running["stop_unreachable"] = asyncio.get_running_loop().create_future()
     note = _notice_event(STEER_QUEUED_NOTE)
     if note is not None:
         running["events"].append(note)
         running["wakeup"].set()
 
     def answered(done: asyncio.Future) -> None:
-        if not done.cancelled():
-            running.pop("stop_unreachable", None)
+        reachable = None if done.cancelled() else running.pop("stop_unreachable", None)
+        if reachable is not None:
+            reachable.set_result(None)
 
     ack.add_done_callback(answered)
 
@@ -3263,7 +3269,7 @@ def edit_queued_job(job_id: str, session_id: str, text: str) -> str:
     job = _jobs[job_id]
     if job.get("handoff"):
         return "handoff"
-    from app.services.projects import PROJECT_CONTEXT_MARKER
+    from app.services.projects import PROJECT_CONTEXT_MARKER, visible_chat_text
 
     old = job.get("text_in") or ""
     context = old.split(PROJECT_CONTEXT_MARKER, 1)[0] if job.get("project") and PROJECT_CONTEXT_MARKER in old else None
@@ -3273,6 +3279,10 @@ def edit_queued_job(job_id: str, session_id: str, text: str) -> str:
     job["visible_text"] = text
     # A queued command edited into a message is a message now.
     job["plain_text"] = False
+    # The chat's other tabs learn the new words from the turn's stream.
+    job.setdefault("events", []).append({"event": "user_text", "data": {"text": visible_chat_text(text)}})
+    if job.get("wakeup") is not None:
+        job["wakeup"].set()
     return "edited"
 
 

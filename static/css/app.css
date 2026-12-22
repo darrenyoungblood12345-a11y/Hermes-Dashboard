@@ -2715,6 +2715,14 @@ summary.card-title > h2 { display: inline; margin: 0; font: inherit; letter-spac
   margin: -6px 0 12px;
 }
 #repos-page-status > * { margin-bottom: 12px; }
+/* "Scan now" (partials/repos_scan.html) and its note under the summary. While
+   a press is on its way htmx puts .htmx-request on the button: it reads
+   "Checking…" and looks busy until the answer takes its place. */
+#repos-scan-note > * { margin-bottom: 12px; }
+.repos-scan-note .btn { margin-left: 8px; }
+#repos-scan-now.htmx-request { opacity: 0.6; cursor: progress; }
+#repos-scan-now.htmx-request .repos-scan-idle { display: none; }
+#repos-scan-now.htmx-request .repos-scan-busy[hidden] { display: inline; }
 .repos-notice code { font-family: var(--font-mono); color: var(--accent-strong); }
 .repo-flags {
   display: flex;

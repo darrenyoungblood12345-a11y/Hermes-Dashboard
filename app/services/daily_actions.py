@@ -13,8 +13,18 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from app.dashboard_db import SEED_SUMMARIES, get_dashboard_db_conn, get_dashboard_db_reader
+from app.dashboard_db import get_dashboard_db_conn, get_dashboard_db_reader
 from app.services.chat import live_handoffs
+
+# How every version's example rows (dashboard_db.SEED_ROWS) start.
+EXAMPLE_PREFIX = "Example entry:"
+
+
+def is_example_summary(summary: str | None) -> bool:
+    """Whether a daily_overview row is a seeded example, whose suggestions are
+    display-only. Told by how its text starts, not by today's seed texts: a
+    store keeps the rows an older version seeded, and nothing else marks them."""
+    return (summary or "").startswith(EXAMPLE_PREFIX)
 
 
 def parse_suggestions(raw: str | None) -> list[dict]:
@@ -37,7 +47,7 @@ def get_suggestion(date: str, index: int) -> dict | None:
         ).fetchone()
     finally:
         conn.close()
-    if row is None or row["summary"] in SEED_SUMMARIES:
+    if row is None or is_example_summary(row["summary"]):
         return None  # placeholder rows are display-only
     suggestions = parse_suggestions(row["suggestions_json"])
     if index < 0 or index >= len(suggestions):
@@ -157,10 +167,12 @@ def is_handoff_done(token: str) -> bool:
 
 def chat_handoff_url(suggestion: dict, token: str) -> str:
     """Return a Hermes Chat URL that opens and auto-submits the suggestion."""
+    from app.services.autosend import handoff_signature
+
     prompt = build_chat_prompt(suggestion)
     return (
         f"/hermes?prefill={quote(prompt)}&autosend=1&source=daily-overview"
-        f"&daily_action={quote(token)}"
+        f"&daily_action={quote(token)}&sig={handoff_signature(prompt, token)}"
     )
 
 

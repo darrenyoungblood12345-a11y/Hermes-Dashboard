@@ -172,6 +172,9 @@ ${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
     </table>
   </div>
   {% endif %}
+  {% endif %}
+  {# Outside the error: the cards read from dashboard.db show without Hermes's state.db. #}
+  {% if plans is defined %}
   <div class="grid">
     {% for plan in plans %}
     <div class="mini-card {{ 'stub' if plan.is_stub or (plan.is_external and not plan.usage_available) else '' }}">
@@ -187,7 +190,8 @@ ${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
         {{ progress_bar(plan.used / plan.limit * 100 if plan.limit else 0, plan.color) }}
       {% elif plan.is_external %}
         {% if plan.usage_available %}
-        <div class="muted">{{ "{:,}".format(plan.messages) }} unique {{ plan.messages | plural("msg") }} · {{ "{:,}".format(plan.sessions) }} active {{ plan.sessions | plural("session") }}</div>
+        {# The Claude Cloud card has no message count for threads read from their totals. #}
+        <div class="muted">{% if plan.activity_text %}{{ plan.activity_text }}{% else %}{{ "{:,}".format(plan.messages) }} unique {{ plan.messages | plural("msg") }} · {{ "{:,}".format(plan.sessions) }} active {{ plan.sessions | plural("session") }}{% endif %}</div>
         <div class="big-number big-number-sm" style="margin-top: 4px;">{{ plan.tokens | human_num }} <span class="muted fine-print">tokens incl. cache</span></div>
         {% if plan.subagent_tokens or plan.subagent_messages %}
         <div class="muted">{{ plan.main_tokens | human_num }} main + {{ plan.subagent_tokens | human_num }} subagent tokens · {{ "{:,}".format(plan.main_messages) }} main + {{ "{:,}".format(plan.subagent_messages) }} subagent {{ plan.messages | plural("msg") }}</div>
@@ -195,12 +199,13 @@ ${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
         {% if not plan.sessions %}<div class="muted" style="margin-top:4px;">{% if plan.coverage_complete %}No activity in this period{% else %}No recorded activity in this period; coverage incomplete{% endif %}</div>{% endif %}
         {% if plan.latest_title %}<div class="muted" style="margin-top:4px;">Latest: {{ plan.latest_title[:72] }}{% if plan.latest_title|length > 72 %}…{% endif %}</div>{% endif %}
         {% else %}
-        <div class="muted" style="margin-top:6px;">Usage totals unavailable for this period</div>
+        <div class="muted" style="margin-top:6px;">{{ plan.unavailable_text or 'Usage totals unavailable for this period' }}</div>
         {% endif %}
-        <div class="muted fine-print" style="margin-top:4px;">Subscription cost not measured · {{ "{:,}".format(plan.imported_sessions) }} imported {{ plan.imported_sessions | plural("session") }}</div>
+        {# The Claude Cloud card's sessions were sent, not imported: it words its own line. #}
+        <div class="muted fine-print" style="margin-top:4px;">Subscription cost not measured · {% if plan.sessions_text %}{{ plan.sessions_text }}{% else %}{{ "{:,}".format(plan.imported_sessions) }} imported {{ plan.imported_sessions | plural("session") }}{% endif %}</div>
         {# With several Macs it is the newest of their imports, not one that
            covers them all: each Mac's is on the next line. #}
-        {% if plan.last_import %}<div class="muted fine-print">{{ 'Latest import' if plan.machine_imports else 'Last full import' }}: {{ plan.last_import }}{% if plan.import_stale %} <span class="badge badge-yellow">stale</span>{% endif %}</div>{% endif %}
+        {% if plan.last_import %}<div class="muted fine-print">{{ plan.import_label or ('Latest import' if plan.machine_imports else 'Last full import') }}: {{ plan.last_import }}{% if plan.import_stale %} <span class="badge badge-yellow">{{ plan.stale_label or 'stale' }}</span>{% endif %}</div>{% endif %}
         {% if plan.machine_imports %}<div class="muted fine-print">{{ plan.machine_imports }}</div>{% endif %}
         {% if plan.note %}<div class="muted fine-print" style="margin-top:4px;">{{ plan.note }}</div>{% endif %}
       {% elif plan.is_stub and plan.not_tracked %}
@@ -249,7 +254,7 @@ ${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
     <div class="mini-card {{ 'stub' if not a.available else '' }}">
       <div style="display:flex; justify-content:space-between; align-items:center; gap: 8px;">
         <strong>Hermes · {{ a.label }}</strong>
-        {% if a.sync.state == 'stale' %}<span class="badge badge-yellow">stale</span>
+        {% if a.sync.state == 'stale' or (a.sync.state == 'synced' and a.sync.db_error) %}<span class="badge badge-yellow">stale</span>
         {% elif a.sync.state == 'offline' %}<span class="badge badge-muted">offline</span>
         {% elif a.sync.state == 'never' %}<span class="badge badge-muted">not synced</span>
         {% endif %}
@@ -275,7 +280,12 @@ ${{ "%g" | format(rates.input) }} in · ${{ "%g" | format(rates.output) }} out
            is counted in the period they started in. #}
         {% if not a.sessions %}<div class="muted" style="margin-top:4px;">No sessions started in this period</div>{% endif %}
         {% if a.earlier_sessions %}<div class="muted fine-print">{{ "{:,}".format(a.earlier_sessions) }} earlier {{ a.earlier_sessions | plural("session") }} used {{ summary.period_window }} {% if a.earlier_sessions == 1 %}isn't{% else %}aren't{% endif %} counted</div>{% endif %}
+        {% if a.sync.db_error %}
+        {# The rest of the copy may be newer: these figures are the database's. #}
+        <div class="muted fine-print" style="margin-top:4px;">Usage last copied {{ a.sync.db_synced_ago }} · {% if a.sync.state == 'offline' %}showing the last copy{% else %}the last try to copy it failed{% endif %}</div>
+        {% else %}
         <div class="muted fine-print" style="margin-top:4px;">{{ 'Last synced' if a.sync.state in ('stale', 'offline') else 'Synced' }} {{ a.sync.synced_ago }}{% if a.sync.state == 'offline' %} · showing the last copy{% endif %}</div>
+        {% endif %}
       {% endif %}
     </div>
     {% endfor %}

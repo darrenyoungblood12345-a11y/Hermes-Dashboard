@@ -1,12 +1,20 @@
 """The Tasks card's actions on a cron job: pause, resume, run, remove. Each
 answers with the refreshed card, so the HTMX swap shows the new state."""
 import re
+from typing import Callable
 
 from fastapi import APIRouter, Request
 
 from app.deps import templates
-from app.hermes_cli import HermesCommandFailed, run_hermes, start_hermes
-from app.services.tasks import get_cron_jobs, load_cron_jobs, record_cron_action, tasks_card_context
+from app.hermes_cli import HermesCommandFailed, output_tail, run_hermes, start_hermes
+from app.services.tasks import (
+    AMBIGUOUS_JOB,
+    CronAttempt,
+    get_cron_jobs,
+    load_cron_jobs,
+    record_cron_action,
+    tasks_card_context,
+)
 
 router = APIRouter(prefix="/actions")
 
@@ -37,23 +45,69 @@ def perform_cron_action(job_id: str, action: str) -> tuple[str, bool]:
     whether it went as asked. The outcome is remembered (record_cron_action),
     so the card's next polls keep showing it instead of wiping it 20 s later.
     Blocks on the Hermes CLI: call it from a worker thread or a sync route."""
+    message, ok, _under_way = _perform_cron_action(job_id, action)
+    return message, ok
+
+
+def run_cron_job(job_id: str, on_exit: Callable[[str | None], None] | None = None) -> tuple[str, bool, bool | None]:
+    """perform_cron_action's "run" for a caller that follows the run (the
+    Repos tab's "Scan now", services/repo_scan.py): its note, whether it went
+    as asked, and whether the run is under way. True: the CLI was left
+    running it, and `on_exit` is called when that ends, with None or the
+    error (start_hermes), after the card's note tells a failure. None:
+    Hermes took it on itself (in the background, or for its scheduler's next
+    tick), so only state.db shows how it goes. False: it didn't start, or it
+    ran and is over."""
+    return _perform_cron_action(job_id, "run", on_exit)
+
+
+def _late_run_failure(name: str, error: str) -> tuple[str, bool]:
+    """The card's note for a run that was left running and then failed
+    (*error*, start_hermes's), worded as one that fails at once is."""
+    verdict = _cron_run_verdict(error)
+    if not verdict.startswith("Ran now:"):
+        # A one-line output follows "hermes cron run <id> failed (exit 1): ".
+        verdict = verdict.partition("): ")[2]
+    if verdict.startswith("Ran now:"):
+        return _cron_run_outcome(name, verdict)
+    return f"Couldn't run '{name}': {output_tail(error, 200)}", False
+
+
+def _perform_cron_action(job_id: str, action: str, on_exit=None) -> tuple[str, bool, bool | None]:
+    under_way = False
     if action not in CRON_ACTIONS:
         message, ok = f"Unknown action: {action[:40]}", False
         record_cron_action(message, ok=ok)
-        return message, ok
+        return message, ok, under_way
     if not JOB_ID_RE.match(job_id):
         message, ok = f"Invalid job id: {job_id[:40]}", False
         record_cron_action(message, ok=ok)
-        return message, ok
+        return message, ok, under_way
     # Looked up first: a removed job is gone from the refreshed list.
-    name = next((job["name"] for job in load_cron_jobs()[0] if job["id"] == job_id), "") or job_id
+    found = next((job for job in load_cron_jobs()[0] if job["id"] == job_id), {})
+    if found.get("ambiguous"):
+        message, ok = f"Couldn't {action} {job_id}: {AMBIGUOUS_JOB}. Nothing was changed.", False
+        record_cron_action(message, ok=ok)
+        return message, ok, under_way
+    name = found.get("name") or job_id
+    attempt = CronAttempt()
+
+    def run_ended(error: str | None) -> None:
+        # From the reaper thread, once a run left running has ended.
+        if error is not None:
+            get_cron_jobs.cache_clear()
+            message, ok = _late_run_failure(name, error)
+            record_cron_action(message, ok=ok, job_id=job_id, action="run", attempt=attempt, late_failure=True)
+        if on_exit is not None:
+            on_exit(error)
+
     try:
         if action == "run":
             # `hermes cron run` runs the whole job before it exits (a repo
             # scan, ~14 min): it runs on in the background, and the card's
             # Running and Last run show how it goes.
             try:
-                output = start_hermes("cron", "run", job_id, wait_s=CRON_RUN_FAIL_FAST_S)
+                output = start_hermes("cron", "run", job_id, wait_s=CRON_RUN_FAIL_FAST_S, on_exit=run_ended)
             except HermesCommandFailed as failed:
                 # A run that ran and failed exits 1 (hermes_cli/cron.py
                 # _job_action), and its verdict says so: "Ran now: failed.",
@@ -62,15 +116,19 @@ def perform_cron_action(job_id: str, action: str) -> tuple[str, bool]:
                     raise
                 output = failed.output
             message, ok = _cron_run_outcome(name, output)
+            if output is None:
+                under_way = True
+            elif ok and not _cron_run_verdict(output).startswith("Ran now:"):
+                under_way = None
         else:
             run_hermes("cron", action, job_id, timeout=60)
             message, ok = f"{CRON_ACTIONS[action]} '{name}'", True
     except Exception as e:
         message, ok = f"Couldn't {action} '{name}': {str(e)[:200]}", False
-    record_cron_action(message, ok=ok, job_id=job_id, action=action)
+    record_cron_action(message, ok=ok, job_id=job_id, action=action, attempt=attempt)
     # The card (and the next /cron) lists the job as it is now.
     get_cron_jobs.cache_clear()
-    return message, ok
+    return message, ok, under_way
 
 
 def _cron_run_verdict(output: str | None) -> str:

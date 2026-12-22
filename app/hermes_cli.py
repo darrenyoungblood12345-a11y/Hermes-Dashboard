@@ -261,18 +261,23 @@ def _reap(process: subprocess.Popen, output, command: str, on_exit: Callable[[st
     by the end of its output (output_tail), where a long-running command says
     what went wrong."""
     returncode = process.wait()
-    text = _read_output(output)
-    error = None
-    if returncode != 0:
-        error = _failure(command, returncode, text)
-        logger.warning("%s", error)
-    else:
-        logger.info("%s finished", command)
-    if on_exit is not None:
-        try:
-            on_exit(error)
-        except Exception:
-            logger.exception("%s: on_exit failed", command)
+    error = _failure(command, returncode, "Its output couldn't be read.") if returncode != 0 else None
+    try:
+        text = _read_output(output)
+        if returncode != 0:
+            error = _failure(command, returncode, text)
+            logger.warning("%s", error)
+        else:
+            logger.info("%s finished", command)
+    except Exception:
+        logger.exception("%s ended (exit %s), but its output couldn't be read", command, returncode)
+    finally:
+        # Whatever became of the output: whoever waits for the end is told.
+        if on_exit is not None:
+            try:
+                on_exit(error)
+            except Exception:
+                logger.exception("%s: on_exit failed", command)
 
 
 def set_config(key: str, value: str, saved: Callable[[], bool] | None = None) -> None:

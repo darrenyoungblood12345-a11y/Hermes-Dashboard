@@ -26,7 +26,7 @@ from app.config import DASHBOARD_DATA_DIR, HERMES_HOME
 from app.dashboard_db import connect_read_only
 
 DASHBOARD_DB = DASHBOARD_DATA_DIR / "dashboard.db"
-from app.db import StateDbUnavailable, query_state_db, state_db_columns, visible_sessions_sql
+from app.db import StateDbUnavailable, query_state_db, read_state_db, state_db_columns, visible_sessions_sql
 from app.services import agent_sync
 from app.services.model_prices import PRICE_FIELDS, list_price, list_value, model_prices
 from app.services.platforms import env_value
@@ -94,6 +94,9 @@ logger = logging.getLogger(__name__)
 
 TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 COST_KEYS = ("estimated_cost_usd", "actual_cost_usd")
+# What session_model_usage must have for its rows to be used at all. Its other
+# columns are read as NULL (not recorded) where an older Hermes lacks them.
+ROUTE_CORE_COLUMNS = frozenset({"session_id", "model", "billing_provider", *TOKEN_KEYS})
 # Hermes' billing mode for a subscription route (OpenAI Codex / ChatGPT): no
 # provider invoice, so `hermes insights` counts those sessions as "Included".
 SUBSCRIPTION_INCLUDED = "subscription_included"
@@ -128,6 +131,30 @@ PERIOD_SESSIONS_METADATA_SQL = """
         SELECT e.session_id FROM external_agent_events e
         WHERE e.agent=? AND e.timestamp>=? AND e.timestamp<?
     )
+"""
+
+
+def total_sql(count: str) -> str:
+    """SQL for the sum of a column of counts that never fails. SUM raises
+    "integer overflow" past SQLite's INTEGER range, which a few of the largest
+    counts a report may hold reach. Summed as two halves, a total in range is
+    the same integer, and one past it a float."""
+    return f"COALESCE(SUM(({count}) >> 32) * 4294967296 + SUM(({count}) & 4294967295), 0)"
+
+
+# An external agent's usage in a period, by the time of each message.
+PERIOD_USAGE_SQL = f"""
+    SELECT COUNT(DISTINCT session_id) AS sessions,
+           COALESCE(SUM(CASE WHEN role IN ('user','assistant') THEN 1 ELSE 0 END),0) AS messages,
+           COALESCE(SUM(CASE WHEN role IN ('user','assistant')
+               AND is_subagent=0 THEN 1 ELSE 0 END),0) AS main_messages,
+           COALESCE(SUM(CASE WHEN role IN ('user','assistant')
+               AND is_subagent=1 THEN 1 ELSE 0 END),0) AS subagent_messages,
+           {total_sql("total_tokens")} AS tokens,
+           {total_sql("CASE WHEN is_subagent=0 THEN total_tokens ELSE 0 END")} AS main_tokens,
+           {total_sql("CASE WHEN is_subagent=1 THEN total_tokens ELSE 0 END")} AS subagent_tokens
+    FROM external_agent_events
+    WHERE agent=? AND timestamp>=? AND timestamp<?
 """
 # And, where the Codex importer keeps it, a session with a thread still owed
 # a complete read that was active in the period: a child counted with an
@@ -185,6 +212,60 @@ def get_openrouter_account() -> dict | None:
     }
 
 
+def _read_usage(conn: sqlite3.Connection, cutoff: float) -> tuple[list[dict], list[dict]]:
+    """The sessions started since `cutoff` and their session_model_usage rows,
+    all read on `conn`, in its one read transaction: with a connection each, a
+    session hidden or a mirror's copy replaced in between left sessions of
+    one state.db with the routes of another."""
+    def columns_of(table: str) -> set[str]:
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    def or_null(prefix: str, names: tuple[str, ...], columns: set[str]) -> str:
+        return ", ".join(f"{prefix}{name}" if name in columns else f"NULL AS {name}" for name in names)
+
+    columns = columns_of("sessions")
+    # Where the route's calls went: a model on the agent's own machine has a
+    # loopback address in billing_base_url (_is_local_route).
+    optional = or_null("s.", ("billing_mode", "model", "billing_base_url"), columns)
+    # Like Stats, the sessions Hermes hides aren't counted
+    # (db.visible_sessions_sql, which reads on a connection of its own).
+    shown = "COALESCE(s.hidden, 0) = 0" if "hidden" in columns else "1"
+    sessions = [dict(row) for row in conn.execute(
+        f"SELECT id, message_count, billing_provider, {optional}, "
+        f"{', '.join(TOKEN_KEYS + COST_KEYS)} "
+        f"FROM sessions s WHERE started_at >= ? AND {shown}",
+        (cutoff,),
+    )]
+    usage_columns = columns_of("session_model_usage")
+    if not ROUTE_CORE_COLUMNS <= usage_columns:
+        return sessions, []
+    optional = or_null("u.", ("billing_mode", "billing_base_url", *COST_KEYS), usage_columns)
+    routes = [dict(row) for row in conn.execute(
+        f"SELECT u.session_id, u.model, u.billing_provider, {optional}, "
+        + ", ".join(f"u.{key}" for key in TOKEN_KEYS)
+        + " FROM session_model_usage u JOIN sessions s ON s.id = u.session_id"
+        f" WHERE s.started_at >= ? AND {shown}",
+        (cutoff,),
+    )]
+    return sessions, routes
+
+
+def _share_actual(actual: float, recorded: list[dict]) -> bool:
+    """Gives what a session was billed beyond its routes' billed figures
+    (`actual`) to the routes that have none, in proportion to their estimates:
+    it is the bill for the usage they estimate, so a route of its own for it
+    counted that usage twice. False when no route can take it. A route's
+    billed figure of 0 is one Hermes didn't record (the column's default)."""
+    takers = [route for route in recorded
+              if not route["actual_cost_usd"] and (route["estimated_cost_usd"] or 0) > 0]
+    if not actual or not takers:
+        return False
+    estimated = sum(route["estimated_cost_usd"] for route in takers)
+    for route in takers:
+        route["actual_cost_usd"] = actual * (route["estimated_cost_usd"] / estimated)
+    return True
+
+
 @ttl_cache(10)
 def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
     """The period's sessions, and their usage split by billing route.
@@ -196,35 +277,13 @@ def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
     filed a fallback model's usage under the session's first provider (a Codex
     session's DeepSeek fallback counted as Codex spend). As `hermes insights`
     does, the counters a session has beyond its per-route rows (sessions from
-    before the table, cumulative gateway updates) stay with its own route.
+    before the table, cumulative gateway updates) stay with its own route. A
+    billed figure only the session has goes to its routes (_share_actual).
     """
-    cutoff = _period_cutoff(period)
-    columns = state_db_columns("sessions")
-    mode = "billing_mode" if "billing_mode" in columns else "NULL AS billing_mode"
-    model = "model" if "model" in columns else "NULL AS model"
-    # Where the route's calls went: a model on the agent's own machine has a
-    # loopback address here (_is_local_route).
-    base_url = "billing_base_url" if "billing_base_url" in columns else "NULL AS billing_base_url"
-    # Like Stats, the sessions Hermes hides aren't counted.
-    shown = visible_sessions_sql("s")
-    sessions = query_state_db(
-        f"SELECT id, message_count, billing_provider, {mode}, {model}, {base_url}, "
-        f"{', '.join(TOKEN_KEYS + COST_KEYS)} "
-        f"FROM sessions s WHERE started_at >= ? AND {shown}",
-        (cutoff,),
-    )
+    sessions, recorded_routes = read_state_db(lambda conn: _read_usage(conn, _period_cutoff(period)))
     routes_by_session = defaultdict(list)
-    usage_columns = state_db_columns("session_model_usage")
-    if usage_columns:
-        usage_url = "u.billing_base_url" if "billing_base_url" in usage_columns else "NULL AS billing_base_url"
-        for route in query_state_db(
-            f"SELECT u.session_id, u.model, u.billing_provider, u.billing_mode, {usage_url}, "
-            + ", ".join(f"u.{key}" for key in TOKEN_KEYS + COST_KEYS)
-            + " FROM session_model_usage u JOIN sessions s ON s.id = u.session_id"
-            f" WHERE s.started_at >= ? AND {shown}",
-            (cutoff,),
-        ):
-            routes_by_session[route["session_id"]].append(route)
+    for route in recorded_routes:
+        routes_by_session[route["session_id"]].append(route)
     routes = []
     for session in sessions:
         recorded = routes_by_session[session["id"]]
@@ -234,6 +293,9 @@ def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
             key: round(max(0, (session[key] or 0) - sum(route[key] or 0 for route in recorded)), 9)
             for key in TOKEN_KEYS + COST_KEYS
         }
+        billed = _share_actual(rest["actual_cost_usd"], recorded)
+        if billed:
+            rest.update(dict.fromkeys(COST_KEYS, 0))
         if any(rest.values()):
             routes.append({
                 "session_id": session["id"],
@@ -242,6 +304,9 @@ def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
                 "billing_mode": session["billing_mode"],
                 "billing_base_url": session["billing_base_url"],
                 **rest,
+                # The bill its routes share covers this usage too: its cost
+                # of 0 is neither "none recorded" nor a subscription's.
+                "billed": billed,
             })
     return sessions, routes
 
@@ -284,6 +349,7 @@ def _included(route: dict) -> bool:
         route["billing_mode"] == SUBSCRIPTION_INCLUDED
         and route["billing_provider"] in SUBSCRIPTION_PROVIDERS
         and not _spent(route)
+        and not route.get("billed")
     )
 
 
@@ -361,6 +427,7 @@ def _subscription_coverage(routes: list[dict]) -> tuple[int, int]:
             route["session_id"] in subscribed
             and route["billing_provider"] in SUBSCRIPTION_PROVIDERS
             and not _spent(route)
+            and not route.get("billed")
         )
 
     used = [route for route in routes if _spent(route) or any(route[key] for key in TOKEN_KEYS)]
@@ -448,7 +515,7 @@ def _model_rows(routes: list[dict], prices: dict, agent_tag: str | None = None) 
             group["tokens"][key] += tokens[key]
         group["used_usd"] += _spent(route)
         group["included"] = group["included"] or _included(route)
-        if local or _spent(route) or not any(tokens.values()):
+        if local or _spent(route) or route.get("billed") or not any(tokens.values()):
             continue
         if model not in listed:
             listed[model] = list_price(model, prices)
@@ -527,7 +594,13 @@ def get_model_usage(period: str) -> dict:
 
 @ttl_cache(10)
 def get_plan_cards(period: str) -> list[dict]:
-    _, routes = _usage_by_route(period)
+    # Without Hermes's state.db (a fresh profile) the provider cards, which
+    # are its figures, are left out; the cards read from elsewhere still show.
+    try:
+        _, routes = _usage_by_route(period)
+        hermes_readable = True
+    except StateDbUnavailable:
+        routes, hermes_readable = [], False
     providers = defaultdict(lambda: {"used_usd": 0.0, "tokens": 0, "sessions": set(), "included": set()})
     for route in routes:
         usage = providers[route["billing_provider"] or "unattributed"]
@@ -537,7 +610,7 @@ def get_plan_cards(period: str) -> list[dict]:
         if _included(route):
             usage["included"].add(route["session_id"])
     account = get_openrouter_account()
-    if account:
+    if account and hermes_readable:
         # The key's figure for the period is shown even when no Hermes session
         # used OpenRouter in it: the key is used outside Hermes too.
         providers.setdefault("openrouter", providers.default_factory())
@@ -582,6 +655,9 @@ def get_plan_cards(period: str) -> list[dict]:
     if codex_card:
         cards.append(codex_card)
     cards.append(_claude_pro_card(period))
+    cloud_card = _claude_cloud_card(period)
+    if cloud_card:
+        cards.append(cloud_card)
     return cards
 
 
@@ -673,19 +749,7 @@ def _external_agent_card(agent: str, label: str, period: str) -> dict:
                                          and state[0] >= start and not behind)
             # Messages and tokens alike: the headline counts main and subagent
             # work, and the main/subagent split adds up to it.
-            row = db.execute("""
-                SELECT COUNT(DISTINCT session_id) AS sessions,
-                       COALESCE(SUM(CASE WHEN role IN ('user','assistant') THEN 1 ELSE 0 END),0) AS messages,
-                       COALESCE(SUM(CASE WHEN role IN ('user','assistant')
-                           AND is_subagent=0 THEN 1 ELSE 0 END),0) AS main_messages,
-                       COALESCE(SUM(CASE WHEN role IN ('user','assistant')
-                           AND is_subagent=1 THEN 1 ELSE 0 END),0) AS subagent_messages,
-                       COALESCE(SUM(total_tokens),0) AS tokens,
-                       COALESCE(SUM(CASE WHEN is_subagent=0 THEN total_tokens ELSE 0 END),0) AS main_tokens,
-                       COALESCE(SUM(CASE WHEN is_subagent=1 THEN total_tokens ELSE 0 END),0) AS subagent_tokens
-                FROM external_agent_events
-                WHERE agent=? AND timestamp>=? AND timestamp<?
-            """, (agent, start, end)).fetchone()
+            row = db.execute(PERIOD_USAGE_SQL, (agent, start, end)).fetchone()
             card.update(dict(row))
             if table in tables:
                 latest = db.execute(f"""
@@ -820,3 +884,186 @@ def _claude_pro_card(period: str) -> dict:
     # Always a card: a period without usage reads "No activity", never
     # "Not tracked" (the stub fallback this replaced).
     return _external_agent_card("claude", "Claude Pro", period)
+
+
+# What deploy/receive_claude_cloud_usage.py stores its rows under.
+CLAUDE_CLOUD_AGENT = "claude_cloud"
+
+
+def _outage_note(outages: list) -> str:
+    """The card's words for the receiver's outages in the period, or ""."""
+    if not outages:
+        return ""
+    started, ended = (datetime.fromtimestamp(at).astimezone() for at in outages[-1])
+    span = (f"{started.strftime('%b %d %H:%M')} to "
+            f"{ended.strftime('%H:%M %Z' if ended.date() == started.date() else '%b %d %H:%M %Z')}")
+    if len(outages) == 1:
+        return f"The receiver was unreachable {span}; usage sent then was not recorded."
+    times = "twice" if len(outages) == 2 else f"{len(outages)} times"
+    return f"The receiver was unreachable {times} in this period, last {span}; usage sent then was not recorded."
+
+
+# A project's upload of its threads' totals is late after this many of the
+# intervals it said it comes at, and its project is taken to be retired, not
+# late, once nothing has come for UPLOAD_RETIRED_SECONDS.
+UPLOAD_LATE_INTERVALS = 3
+UPLOAD_RETIRED_SECONDS = 14 * 86400
+
+
+def _late_upload_note(late: list) -> str:
+    """The card's words for the projects whose upload stopped coming, or ""."""
+    if not late:
+        return ""
+    names = [f"{project or 'a project'} ({humanize_ago(uploaded_at)})" for project, uploaded_at in late]
+    if len(names) == 1:
+        project, uploaded_at = late[0]
+        return (f"The usage upload from {project or 'a project'} last arrived {humanize_ago(uploaded_at)},"
+                " so its threads' usage since then is missing.")
+    return (f"Usage uploads are late from {len(names)} projects: {', '.join(names)}."
+            " Their threads' usage since then is missing.")
+
+
+def _claude_cloud_card(period: str) -> dict | None:
+    """Usage Claude Code cloud sessions sent to the receiver on this machine
+    (deploy/receive_claude_cloud_usage.py). None until a receiver has run
+    here: a dashboard without one has no card to show.
+
+    It arrives two ways. A session that exports telemetry reports each
+    request as it makes it: nothing is read after the fact, so there is no
+    import to be behind on, only a receiver that is listening or not. Its
+    external_agent_import_state row is the last time it was (a heartbeat
+    every few minutes), and what was sent while it was not is lost. A project
+    thread cannot export, so a scheduled thread uploads every thread's running
+    totals instead: an upload that comes late loses nothing, it only brings
+    the usage later, and claude_cloud_uploads says when each project's last
+    came.
+    """
+    start, end = _period_cutoff(period), time.time()
+    card = {
+        "label": "Claude Cloud", "is_stub": False, "is_external": True,
+        "sessions": 0, "messages": 0, "tokens": 0,
+        "main_tokens": 0, "subagent_tokens": 0, "main_messages": 0, "subagent_messages": 0,
+        "unit_label": "msgs", "used_usd": 0.0, "api": None,
+        "latest_title": None, "latest_project": None,
+        "usage_available": False, "coverage_complete": False, "incomplete_sessions": 0, "imported_sessions": 0,
+        "last_import": None, "import_stale": False, "note": None, "legacy_unattributed_threads": 0,
+        "machine_imports": None,
+        # The words that differ from an imported agent's card.
+        "unavailable_text": "Nothing received yet",
+        "sessions_text": "0 sessions", "import_label": "Last record received", "stale_label": "receiver down",
+        # In place of the messages and sessions line where no message count
+        # exists: an upload of totals says nothing of replies.
+        "activity_text": None,
+    }
+    if not DASHBOARD_DB.exists():
+        return None
+    try:
+        with closing(connect_read_only(DASHBOARD_DB)) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"external_agent_events", "external_agent_import_state"} <= tables:
+                return None
+            state = db.execute(
+                "SELECT imported_at FROM external_agent_import_state WHERE agent=?", (CLAUDE_CLOUD_AGENT,)
+            ).fetchone()
+            run = None
+            if "external_agent_import_runs" in tables:
+                run = db.execute(
+                    "SELECT ran_at, error FROM external_agent_import_runs WHERE agent=?", (CLAUDE_CLOUD_AGENT,)
+                ).fetchone()
+            totals = None
+            if "claude_cloud_sessions" in tables:
+                totals = db.execute(
+                    "SELECT COUNT(*), MIN(started_at), MAX(received_at) FROM claude_cloud_sessions"
+                ).fetchone()
+            if not state and not run and not (totals and totals[0]):
+                return None
+            listening_at = state[0] if state else None
+            # No heartbeat for two hours: the receiver is stopped, or its
+            # check of the published address keeps failing.
+            card["import_stale"] = listening_at is None or end - listening_at > STALE_IMPORT_SECONDS
+            failed_check = ""
+            if run and run["error"] and (listening_at is None or run["ran_at"] > listening_at):
+                failed_check = (f" Its last check, {humanize_ago(run['ran_at'])}, failed: "
+                                f"{run['error'].rstrip('.')}.")
+            if listening_at is None:
+                down = "The receiver on this machine has not checked in yet, so cloud usage may be missing."
+            elif card["import_stale"]:
+                down = (f"The receiver on this machine last checked in {humanize_ago(listening_at)}, "
+                        "so cloud usage since then may be missing.")
+            else:
+                down = ""
+            # When the receiver was not known to be up in the period (the
+            # receiver keeps each gap once it is up again): what was sent then
+            # is lost. A store from a receiver without the table has none.
+            outages = []
+            if "claude_cloud_outages" in tables:
+                outages = db.execute(
+                    "SELECT started_at, ended_at FROM claude_cloud_outages"
+                    " WHERE ended_at > ? AND started_at < ? ORDER BY started_at", (start, end)
+                ).fetchall()
+            gap = _outage_note(outages)
+            # Each project that uploads its threads' totals, and those whose
+            # upload has stopped coming (a store from a receiver without the
+            # table has none).
+            uploads = []
+            if "claude_cloud_uploads" in tables:
+                uploads = db.execute(
+                    "SELECT project, uploaded_at, interval_s FROM claude_cloud_uploads ORDER BY uploaded_at"
+                ).fetchall()
+            late = [(project, uploaded_at) for project, uploaded_at, interval_s in uploads
+                    if UPLOAD_LATE_INTERVALS * max(interval_s or 0, 60) < end - uploaded_at < UPLOAD_RETIRED_SECONDS]
+            lead = " ".join(filter(None, [down.strip(), gap, failed_check.strip(), _late_upload_note(late)]))
+            if not totals or not totals[0]:
+                card["note"] = " ".join(filter(None, [
+                    lead, "No cloud usage received yet. A cloud session reports once its environment"
+                          " has the telemetry variables, and a project's threads once its upload runs"
+                          " (deploy/INSTALL_IMPORTERS.md).",
+                ]))
+                return card
+            session_count, first_at, received_at = totals
+            card["usage_available"] = True
+            card["imported_sessions"] = session_count
+            since = datetime.fromtimestamp(first_at).astimezone().strftime("%b %d") if first_at else None
+            card["sessions_text"] = (f"{session_count:,} session{'s' if session_count != 1 else ''}"
+                                     + (f" since {since}" if since else ""))
+            if received_at:
+                card["last_import"] = datetime.fromtimestamp(received_at).astimezone().strftime("%b %d %H:%M %Z")
+            # With the receiver down, or its latest check failed, or down for
+            # a while in the period, a period that shows nothing may only lack
+            # what was sent meanwhile: unconfirmed, not "No activity".
+            card["coverage_complete"] = not (card["import_stale"] or failed_check or outages or late)
+            card.update(dict(db.execute(PERIOD_USAGE_SQL, (CLAUDE_CLOUD_AGENT, start, end)).fetchone()))
+            latest = db.execute("""
+                SELECT s.title, s.project_path FROM claude_cloud_sessions s
+                JOIN external_agent_events e ON e.session_id=s.session_id
+                WHERE e.agent=? AND e.timestamp>=? AND e.timestamp<?
+                GROUP BY s.session_id ORDER BY MAX(e.timestamp) DESC LIMIT 1
+            """, (CLAUDE_CLOUD_AGENT, start, end)).fetchone()
+            if latest:
+                card["latest_title"], card["latest_project"] = latest
+            if uploads:
+                # Totals carry no message count: without one from telemetry
+                # in the period, the line says sessions alone.
+                if not card["messages"] and card["sessions"]:
+                    card["activity_text"] = (f"{card['sessions']:,} active session"
+                                             f"{'s' if card['sessions'] != 1 else ''}")
+                card["note"] = " ".join(filter(None, [
+                    lead,
+                    f"Uploaded from each project's thread totals on a schedule{', since ' + since if since else ''}."
+                    " New usage is dated at a thread's last activity before the upload."
+                    " Includes subagent tokens and both cache types."
+                    " Uploaded threads have no message count."
+                    " Cloud sessions outside a reporting project or environment are not counted.",
+                ]))
+            else:
+                card["note"] = " ".join(filter(None, [
+                    lead,
+                    f"Sent by each cloud session as it works{', since ' + since if since else ''}."
+                    " Includes subagent tokens and both cache types."
+                    " Msgs are prompts and model replies."
+                    " Cloud sessions outside the reporting environment are not counted.",
+                ]))
+    except sqlite3.Error:
+        card["usage_available"] = False
+        card["note"] = "Saved usage could not be read; totals are unavailable."
+    return card
