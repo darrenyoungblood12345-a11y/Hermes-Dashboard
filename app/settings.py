@@ -102,10 +102,12 @@ class Product:
 class Modules:
     disabled: tuple[str, ...] = ()
     nav_order: tuple[str, ...] = ()
-    labels: Mapping[str, str] = _EMPTY
+    # default_factory, not a plain default: Python 3.11 refuses an unhashable
+    # default in a dataclass, and a mappingproxy is hashable only from 3.12.
+    labels: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
     home_order: tuple[str, ...] = ()
     home_hidden: tuple[str, ...] = ()
-    settings: Mapping[str, Mapping] = _EMPTY
+    settings: Mapping[str, Mapping] = field(default_factory=lambda: _EMPTY)
 
     def enabled(self, module_id: str) -> bool:
         return module_id not in self.disabled
