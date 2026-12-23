@@ -557,7 +557,7 @@ def get_running_tasks() -> list[dict]:
     try:
         rows = query_state_db(
             f"""
-            SELECT id, started_at, {cron_run_sql()} FROM sessions
+            SELECT id, started_at, {_active_at_sql()} AS active_at, {cron_run_sql()} FROM sessions
             WHERE source = 'cron' AND ended_at IS NULL AND started_at >= ?
               AND NOT {delegated_session_sql()}
             ORDER BY started_at DESC
@@ -578,6 +578,64 @@ def get_running_tasks() -> list[dict]:
             "job_id": job_id,
             "name": names.get(job_id) or (f"Cron job {job_id}" if job_id else "Cron job"),
             "elapsed_s": max(0, int(now - row["started_at"])),
+            # How long since the run last showed itself, None when state.db
+            # keeps no sign of that (_active_at_sql).
+            "idle_s": None if row["active_at"] is None else max(0, int(now - row["active_at"])),
             "status": "running",
         })
     return running
+
+
+def _active_at_sql(alias: str = "sessions") -> str:
+    """An expression for when a session last showed itself: the later of its
+    last_activity_at and its last message, NULL on a state.db that keeps
+    neither. A run that has shown nothing for longer than Hermes lets a cron
+    run sit idle (HERMES_CRON_TIMEOUT, 10 minutes) is one that died with its
+    session left open."""
+    parts = []
+    if "last_activity_at" in state_db_columns("sessions"):
+        parts.append(f"SELECT {alias}.last_activity_at AS v")
+    if {"session_id", "timestamp"} <= state_db_columns("messages"):
+        parts.append(f"SELECT MAX(m.timestamp) AS v FROM messages AS m WHERE m.session_id = {alias}.id")
+    if not parts:
+        return "NULL"
+    return f"(SELECT MAX(v) FROM ({' UNION ALL '.join(parts)}))"
+
+
+def recent_cron_runs(since: float) -> list[dict]:
+    """The cron runs started at or after `since`, newest first, the ended
+    ones too: each with its job's id ("" when it can't be told), when it
+    started and when it ended (None while its session is open). For a reader
+    that asks how a job's last run went (services/repo_scan_outcome.py): the
+    cron list only has when it ended. A missing state.db means no runs; one
+    that can't be read raises sqlite3.Error."""
+    try:
+        rows = query_state_db(
+            f"""
+            SELECT id, started_at, ended_at, {cron_run_sql()} FROM sessions
+            WHERE source = 'cron' AND started_at >= ? AND NOT {delegated_session_sql()}
+            ORDER BY started_at DESC LIMIT 200
+            """,
+            (since,),
+        )
+    except StateDbUnavailable:
+        return []
+    runs = []
+    for row in rows:
+        match = CRON_SESSION_ID_RE.match(row["id"])
+        runs.append({
+            "id": row["id"],
+            "job_id": match.group(1) if match else cron_run_job(row["cron_request_id"], row["cron_policy_job"]),
+            "started_at": row["started_at"],
+            "ended_at": row["ended_at"],
+        })
+    return runs
+
+
+def load_recent_cron_runs(since: float) -> tuple[list[dict], str | None]:
+    """recent_cron_runs, or ([], message) when state.db can't be read."""
+    try:
+        return recent_cron_runs(since), None
+    except sqlite3.Error as e:
+        logger.warning("Couldn't read cron runs from state.db: %s: %s", type(e).__name__, e)
+        return [], str(e)[:200]

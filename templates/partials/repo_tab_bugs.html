@@ -1,6 +1,8 @@
 {# A repo's Bugs: Hermes's open major, then open minor bugs, and those it
    found fixed on a later scan (collapsed). "Ask Hermes to fix" only fills in
-   the chat prompt (no autosend): you read it and press send. #}
+   the chat prompt (no autosend): you read it and press send. A bug a later
+   scan re-checked says so above its first text: "Still there" when that was
+   the scan shown, "Last checked" when a newer scan didn't re-check it. #}
 {% set scan = repo.scan %}
 {% macro bug_card(bug) -%}
 <div class="mini-card repo-bug repo-bug-{{ bug.severity }}">
@@ -9,6 +11,15 @@
     <span class="badge {{ 'badge-red' if bug.severity == 'major' else 'badge-yellow' }}" style="flex-shrink: 0;">{{ bug.severity }}</span>
   </div>
   {% if bug.location %}<div class="mono repo-bug-location">{{ bug.location }}</div>{% endif %}
+  {% if bug.checked_commit %}
+  <div class="repo-bug-check">
+    <div class="repo-bug-check-head">
+      {% if bug.checked_now %}<span class="badge badge-muted">Still there</span>{% endif %}
+      <span class="muted">{{ "Checked" if bug.checked_now else "Last checked" }}{% if bug.checked_at %} {{ bug.checked_at }}{% endif %} at <span class="mono">{{ bug.checked_commit }}</span></span>
+    </div>
+    {% if bug.check_note_html %}<div class="markdown-body repo-bug-check-note">{{ bug.check_note_html | safe }}</div>{% endif %}
+  </div>
+  {% endif %}
   {% if bug.details_html %}<div class="markdown-body repo-bug-text">{{ bug.details_html | safe }}</div>{% endif %}
   {% if bug.fix_html %}
   <div class="repo-bug-label">Suggested fix</div>
@@ -50,7 +61,7 @@
   <summary>Resolved ({{ scan.resolved | length }})</summary>
   <ul>
     {% for bug in scan.resolved %}
-    <li><span class="badge badge-muted">{{ bug.severity }}</span> {{ bug.title }}{% if bug.location %} <span class="mono muted">{{ bug.location }}</span>{% endif %}{% if bug.resolved_at %} <span class="muted">· fixed by {{ bug.resolved_at }}</span>{% endif %}</li>
+    <li><span class="badge badge-muted">{{ bug.severity }}</span> {{ bug.title }}{% if bug.location %} <span class="mono muted">{{ bug.location }}</span>{% endif %}{% if bug.resolved_at %} <span class="muted">· fixed by {{ bug.resolved_at }}</span>{% endif %}{% if bug.resolved_note_html %}<div class="markdown-body muted repo-resolved-note">{{ bug.resolved_note_html | safe }}</div>{% endif %}</li>
     {% endfor %}
   </ul>
 </details>

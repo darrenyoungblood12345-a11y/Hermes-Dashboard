@@ -2720,6 +2720,10 @@ summary.card-title > h2 { display: inline; margin: 0; font: inherit; letter-spac
    "Checking…" and looks busy until the answer takes its place. */
 #repos-scan-note > * { margin-bottom: 12px; }
 .repos-scan-note .btn { margin-left: 8px; }
+/* The repos a scan that stopped early left, under its note: each a link to
+   its card, which the page's header must not cover. */
+#repos-scan-note > .repos-scan-waiting { margin-top: -4px; }
+#repos-grid .repo-card { scroll-margin-top: 96px; }
 #repos-scan-now.htmx-request { opacity: 0.6; cursor: progress; }
 #repos-scan-now.htmx-request .repos-scan-idle { display: none; }
 #repos-scan-now.htmx-request .repos-scan-busy[hidden] { display: inline; }
@@ -2778,6 +2782,19 @@ summary.card-title > h2 { display: inline; margin: 0; font: inherit; letter-spac
   margin-top: 10px;
 }
 .repo-bug-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* What the last re-check said, set off from the bug's first text below it. */
+.repo-bug-check {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+  max-width: 80ch; /* the measure of the bug's text below it */
+}
+.repo-bug-check-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-sm); }
+.repo-bug-check-note { margin-top: 6px; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.repo-bug-check-note > :first-child, .repo-resolved-note > :first-child { margin-top: 0; }
+.repo-bug-check-note > :last-child, .repo-resolved-note > :last-child { margin-bottom: 0; }
+.repo-resolved-note { font-size: var(--fs-sm); margin: 2px 0 6px; max-width: 80ch; overflow-wrap: anywhere; }
 .repo-resolved { margin-top: 14px; font-size: var(--fs-md); }
 .repo-resolved summary { cursor: pointer; color: var(--text-muted); }
 .repo-resolved ul { margin: 8px 0 0; padding-left: 18px; }

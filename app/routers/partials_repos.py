@@ -33,9 +33,13 @@ def _repo_or_gone(request: Request, owner: str, name: str):
 
 @router.get("/repos-page")
 def repos_page_partial(request: Request):
+    # The scan's state first: judging a scan that ended since GitHub was last
+    # asked has it asked again (repo_scan._outcome), and the cards are then
+    # from that list too.
+    scan = repo_scan.scan_state()
     return templates.TemplateResponse(request, "partials/repos_page.html", {
         **list_repos(),
-        "scan": repo_scan.scan_state(),
+        "scan": scan,
         "scan_times": SCAN_TIMES,
         "scans_per_run": SCANS_PER_RUN,
     })

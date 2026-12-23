@@ -201,15 +201,22 @@ def _line(value) -> int | None:
     return line if line > 0 else None
 
 
-def _bug(raw: dict) -> dict:
+def _bug(raw: dict, scanned_commit: str = "") -> dict:
+    """One bug of a scan file. A re-check that found it still there leaves
+    checked_commit, checked_at and check_note; `checked_now` says that
+    re-check read the commit the scan is at (an older one was a scan ago)."""
     severity = _text(raw.get("severity")).lower()
     status = _text(raw.get("status")).lower()
     file = _text(raw.get("file"), 300)
     line = _line(raw.get("line"))
+    resolved = status in RESOLVED_WORDS
+    checked = _text(raw.get("checked_commit"), 64)
+    if resolved or len(checked) < 7:  # a resolved bug's last "still there" is history, not its state
+        checked = ""
     return {
         "id": _text(raw.get("id"), 120),
         "severity": "major" if severity in MAJOR_WORDS else "minor",
-        "status": "resolved" if status in RESOLVED_WORDS else "open",
+        "status": "resolved" if resolved else "open",
         "title": _text(raw.get("title"), 300) or "Untitled bug",
         "file": file,
         "line": line,
@@ -218,7 +225,12 @@ def _bug(raw: dict) -> dict:
         "fix_html": render_memory_markdown(_text(raw.get("suggested_fix"))),
         "found_at": _when(raw.get("found_at")),
         "found_commit": _text(raw.get("found_commit"), 64)[:7],
+        "checked_commit": checked[:7],
+        "checked_at": _when(raw.get("checked_at")) if checked else "",
+        "checked_now": bool(checked) and scanned_commit.lower().startswith(checked.lower()),
+        "check_note_html": render_memory_markdown(_text(raw.get("check_note"), 1500)) if checked else "",
         "resolved_at": _when(raw.get("resolved_at")),
+        "resolved_note_html": render_memory_markdown(_text(raw.get("resolved_note"), 600)) if resolved else "",
         "fix_pr": _text(raw.get("fix_pr"), 500),
     }
 
@@ -239,10 +251,10 @@ def load_scan(owner: str, name: str) -> dict | None:
     # An object without these is no scan: read as one, it said "no bugs".
     if not isinstance(raw, dict) or not isinstance(raw.get("bugs"), list) or not _text(raw.get("scanned_commit"), 64):
         return {"unreadable": True}
-    bugs = [_bug(b) for b in raw["bugs"] if isinstance(b, dict)]
+    commit = _text(raw.get("scanned_commit"), 64)
+    bugs = [_bug(b, commit) for b in raw["bugs"] if isinstance(b, dict)]
     tech = raw.get("tech") if isinstance(raw.get("tech"), list) else []
     open_bugs = [b for b in bugs if b["status"] == "open"]
-    commit = _text(raw.get("scanned_commit"), 64)
     return {
         "unreadable": False,
         "default_branch": _text(raw.get("default_branch"), 200),
@@ -400,6 +412,8 @@ def list_repos() -> dict:
         "error": error,
         "offline": offline,
         "listed": _listed_when(listed_at),
+        # The same as a time to compare with (repo_scan_outcome.py), None offline.
+        "listed_at": listed_at,
         # The open bugs that can still be fixed: an archived repo's are only
         # on its card.
         "counts": {
