@@ -65,6 +65,7 @@ NO_PRICE = "The pool's price could not be read, so dollar figures are unavailabl
 NO_RATE = "The pool's earnings rate could not be read, so estimates are unavailable."
 NO_STATS = ("The pool's current figures for this wallet could not be read, so its devices "
             "and its pending and paid amounts are unavailable.")
+NO_HISTORY = "The pool's hashrate history could not be read, so no chart is shown."
 
 
 def _get_json(path: str):
@@ -269,6 +270,19 @@ def _or_last_good(store: dict, key, live: dict | None) -> dict | None:
     return {**last_good, "stale": True} if last_good else None
 
 
+def _with_live_rates(snapshot: dict) -> dict:
+    """The last good `snapshot` with the pool's price and earnings rate of
+    now, each its own where the live answer lacks it. They are the pool's
+    figures, not the wallet's: they may answer while the wallet's stats fail,
+    and may have failed when those last answered."""
+    live = _fetch_rates()
+    if live is None:
+        return snapshot
+    rates = {key: snapshot[key] if value is None else value for key, value in live.items()}
+    errors = [error for error in snapshot["errors"] if error not in (NO_RATES, NO_PRICE, NO_RATE)]
+    return {**snapshot, **rates, "errors": errors + _rates_errors(rates)}
+
+
 def _online(last_share_at: float | None, now: float) -> bool:
     return last_share_at is not None and now - last_share_at <= ONLINE_SECONDS
 
@@ -315,11 +329,16 @@ def get_pool_snapshot(wallet: str) -> dict | None:
         }
 
     None when the stats call fails and there is no earlier answer. The other
-    calls failing only empties their own fields. Has `.cache_clear()`."""
+    calls failing only empties their own fields, and while the stats fail the
+    earlier answer has the pool's price and rate of now (_with_live_rates).
+    Has `.cache_clear()`."""
     # Not an address: nothing to ask, and nothing of the text reaches a URL.
     if not _is_address(wallet):
         return None
-    snapshot = _or_last_good(_last_good_snapshots, wallet, _live_snapshot(wallet))
+    live = _live_snapshot(wallet)
+    if live is None and wallet in _last_good_snapshots:
+        _last_good_snapshots[wallet] = _with_live_rates(_last_good_snapshots[wallet])
+    snapshot = _or_last_good(_last_good_snapshots, wallet, live)
     return _as_shown(snapshot, time.time()) if snapshot else None
 
 
@@ -356,15 +375,18 @@ def _fetch_history(wallet: str) -> dict | None:
         return None
     points = data.get("global")
     total = _series(points)
-    # Devices without the wallet's own series, or a series with no point that
-    # reads: not an answer to put in place of the last good one. An empty
-    # reply or series is a wallet with no history yet.
-    if data and not total and points != []:
+    workers = {name: _series(points) for name, points in data.items()
+               if name != "global" and isinstance(points, list)}
+    # Not an answer to put in place of the last good one: devices with points
+    # and none of the wallet's own, a wallet's series with no point that
+    # reads, or nothing at all after a history with points. An empty series,
+    # or nothing at all before one, is a wallet with no history yet.
+    had_points = bool((_last_good_histories.get(wallet) or {}).get("total"))
+    if not total and (any(workers.values()) or (points != [] if data else had_points)):
         return None
     return {
         "total": total,
-        "workers": {name: _series(points) for name, points in data.items()
-                    if name != "global" and isinstance(points, list)},
+        "workers": workers,
         "fetched_at": time.time(),
         "stale": False,
     }

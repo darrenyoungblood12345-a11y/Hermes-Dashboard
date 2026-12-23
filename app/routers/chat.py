@@ -33,6 +33,7 @@ from app.services.chat import (
     finished_session_jobs,
     follow_up_session_id,
     get_job,
+    handoff_starting,
     hermes_busy_input_mode,
     is_refused_session,
     live_handoffs,
@@ -55,7 +56,9 @@ from app.services import chat_files, chat_reads
 from app.services.autosend import is_handoff_text
 from app.services.chat_permissions import permission_broker
 from app.services.daily_actions import (
+    find_handoff,
     handoff_token,
+    is_handoff_prompt,
     is_suggestion_done,
     mark_suggestion_done,
     resolve_handoff,
@@ -108,11 +111,12 @@ RETRY_ERRORS = {
                      "follow it live, open this chat's session from Past sessions."),
     "not_failed": (409, "This run didn't fail, so it was not sent again. If Hermes "
                         "finished it, its answer is in this chat's session history."),
-    # A Retry on this page hides once it is taken, so another one came from
-    # elsewhere (another tab): its newer attempt is not in this chat.
-    "retried": (409, "This run was already retried elsewhere, for example in another "
-                     "tab, so it was not sent again. Its newer attempt is in this "
-                     "session's history: open the session from Past sessions."),
+    # A Retry on this page hides once it is known to be taken, so another one
+    # came from another tab, or after its answer was lost: its newer attempt
+    # is not in this chat.
+    "retried": (409, "This run was already retried, here or in another tab, so it was "
+                     "not sent again. Its newer attempt is in this session's history: "
+                     "open the session from Past sessions."),
     "refused": (409, "Hermes can't continue this chat's session, so the run was not "
                      "sent again: it would be refused the same way. Start a + New chat "
                      "and send your message there."),
@@ -169,6 +173,8 @@ BUSY_NOTES = {
     "steer_next": "Hermes made your message the next one in this chat: it runs once the current run ends "
                   "(busy_input_mode: steer).",
 }
+# What the turn of a repeated send says (chat_send): its message is in already.
+REPEAT_NOTE = "This message had already gone in when you sent it before, so it was not sent twice: this is that run."
 BUSY_STEERED_NOTE = (
     "Sent as a steer: Hermes is set to hand a message sent during a run to that run "
     "(`display.busy_input_mode: steer`)."
@@ -247,15 +253,21 @@ HANDOFF_DONE_ERROR = (
     "This Daily Overview suggestion is already done, so it was not run again: a "
     "suggestion runs once. Home shows it as Done."
 )
+HANDOFF_CHANGED_ERROR = (
+    "This Daily Overview suggestion changed since the page loaded, or its text was "
+    "edited here, so it was not run. Home shows the one there now. Your text is still "
+    "in the box: to send it as a message of your own, change its first line."
+)
 
 
 def _chat_error(request: Request, message: str, status_code: int,
                 clear_daily_action: bool = False):
     """An inline chat error bubble (chat.js swaps marked error responses in).
 
-    A refused Daily Overview hand-off spends its token, and its prompt leaves
-    the chat box with it (X-Chat-Clear-Text): sent again as a plain message,
-    it would run the suggestion a second time. Other refusals keep the text.
+    A Daily Overview hand-off refused because its suggestion runs or is done
+    spends its token, and its prompt leaves the chat box with it
+    (X-Chat-Clear-Text): sent again, it would only be refused again. Other
+    refusals keep the text.
     """
     headers = {"X-Dashboard-Error": "1"}
     if clear_daily_action:
@@ -303,13 +315,19 @@ async def chat_send(
     submission_id: Annotated[str, Form()] = "",
 ):
     """Take a message, once: a repeat of a named send gets the first one's
-    answer (its run, or that it became a steer), waiting for it if need be."""
+    answer (its run, or that it became a steer), waiting for it if need be.
+
+    It goes by the name alone, also when the repeat comes without the first
+    one's project or hand-off: the same words sent again from their chat,
+    opened anew, have lost those, and would run twice. So a repeat's turn
+    says that it is the first run (REPEAT_NOTE), not a new one."""
     message = (request, text, session_id, project, pending_job, daily_action, confirm, attachment)
     if not SUBMISSION_ID.fullmatch(submission_id):
         return await _send_message(*message)
     _prune_submissions()
     sent = _submissions.get(submission_id)
-    if sent is None:
+    repeated = sent is not None
+    if not repeated:
         # Kept before anything is awaited, and in a task of its own: the
         # message is admitted also when its connection drops meanwhile.
         sent = _submissions[submission_id] = {"answered": None, "job_id": "", "waiting": 0}
@@ -320,6 +338,11 @@ async def chat_send(
         answer = await asyncio.shield(sent["task"])
     finally:
         sent["waiting"] -= 1
+    if repeated and sent["job_id"]:
+        note = " ".join(filter(None, (REPEAT_NOTE, answer.context.get("busy_note"))))
+        return templates.TemplateResponse(
+            request, answer.template.name, {**answer.context, "request": request, "busy_note": note},
+        )
     # A copy: the middleware may write to the headers of the one it sends.
     copy = Response(answer.body, status_code=answer.status_code)
     copy.raw_headers = list(answer.raw_headers)
@@ -375,8 +398,19 @@ async def _send_message(
     # plain message, neither marks nor spends the suggestion, and leaves the
     # token in the form for the prompt.
     handoff = await asyncio.to_thread(resolve_handoff, daily_action) if daily_action else None
-    if handoff is not None and not is_handoff_text(typed_text, handoff[2]):
+    token_stands = handoff is not None
+    if token_stands and not is_handoff_text(typed_text, handoff[2]):
         handoff, daily_action = None, ""
+    if handoff is None and is_handoff_prompt(typed_text):
+        # A prompt without its token: the chat it was handed to was left ("+
+        # New chat" keeps the text in the box), or its day was written anew
+        # since. A plain message would run a done or replaced suggestion, so
+        # the text says which one it is; it runs once, like any other.
+        handoff = await asyncio.to_thread(find_handoff, typed_text)
+        if handoff is not None:
+            daily_action = handoff_token(*handoff)
+        elif not token_stands:
+            return _chat_error(request, HANDOFF_CHANGED_ERROR, 409)
     parsed_command = None
     command_result = None
     policy = None
@@ -470,7 +504,7 @@ async def _send_message(
     if handoff is not None and await asyncio.to_thread(is_suggestion_done, *handoff):
         # Done already: its hand-off page was loaded again, or kept open.
         return _chat_error(request, HANDOFF_DONE_ERROR, 409, clear_daily_action=True)
-    if handoff_key in live_handoffs() or handoff_key in _handoffs_starting:
+    if handoff_key in live_handoffs():
         # Another hand-off of this suggestion (Do it in a second tab) is still
         # running, or on its way into a busy chat (_busy_message waits).
         return _chat_error(request, HANDOFF_RUNNING_ERROR, 409, clear_daily_action=True)
@@ -491,17 +525,14 @@ async def _send_message(
         # can't take now) is refused: the text stays in the input (the
         # request isn't "successful"), so the user can resend it later.
         if parsed_command is None:
-            # Until its turn has it (_assign_handoff), the hand-off is held
-            # here: a second Do it of it is refused meanwhile, not run too.
-            if handoff_key:
-                _handoffs_starting.add(handoff_key)
-            try:
+            # Until its turn has it (_assign_handoff), the hand-off counts as
+            # live by this: a second Do it, or a Retry of it, is refused
+            # meanwhile, not run too.
+            with handoff_starting(handoff_key):
                 return await _busy_message(
                     request, model_text, visible_text, project, session_id.strip(), pending_job.strip(),
                     handoff, daily_action,
                 )
-            finally:
-                _handoffs_starting.discard(handoff_key)
         return _chat_error(request, BUSY_ERROR, 409)
     _assign_handoff(job_id, handoff)
     # Only a send that carried a hand-off token clears it; other sends (and
@@ -511,11 +542,6 @@ async def _send_message(
         request, visible_text, job_id, clear_daily_action=bool(daily_action),
         reload_history=policy is not None and policy.reload_history,
     )
-
-
-# Daily Overview hand-offs on their way into a busy chat (chat_send): no turn
-# has them yet (live_handoffs), so they are held here meanwhile.
-_handoffs_starting: set[str] = set()
 
 
 def _assign_handoff(job_id: str, handoff: tuple | None) -> None:

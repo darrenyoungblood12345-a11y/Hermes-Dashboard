@@ -46,7 +46,7 @@ server:
   port: 5050
   trusted_network: false # true: you say only you can reach the address
 hermes:
-  bin: ""                # the hermes program; empty: found on PATH
+  bin: ""                # the hermes program; empty: where `service install` found it, else on PATH
   web_ui_url: ""         # a link to Hermes's own web UI, if you run it
 agent:
   label: Hermes          # how the pages name your agent

@@ -168,7 +168,8 @@ MAX_PLAN_UPDATES = 100
 # is a notice, and the rest are about the session, or close what a turn left.
 _OWNER_TURN_KINDS = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"})
 # Updates about the session, not a turn (chat_events SESSION_STATE_EVENTS).
-_SESSION_STATE_KINDS = frozenset({"usage_update", "current_mode_update", "config_option_update"})
+_SESSION_STATE_KINDS = frozenset({"usage_update", "current_mode_update", "config_option_update",
+                                  "available_commands_update", "session_info_update"})
 
 
 def build_run_meta() -> dict:
@@ -539,9 +540,6 @@ class _DashboardACPClient:
                 job["events"].append(event)
                 job["wakeup"].set()
             return
-        # Hermes has the turn under way: a /steer now reaches it (steer_running_turn).
-        job["heard"] = True
-
         if event is None:
             return
 
@@ -615,6 +613,11 @@ class _DashboardACPClient:
                     0, round((time.monotonic() - started) * 1000)
                 )
 
+        if event["event"] != "notice":
+            # Hermes has the turn under way: a /steer now reaches it
+            # (steer_running_turn), and a Board card it was given is Sent
+            # (card_send._taken). A notice says nothing of either.
+            job["heard"] = True
         job["events"].append(event)
         job["wakeup"].set()
 
@@ -1061,7 +1064,8 @@ class UnfinishedPromptStalled(Exception):
 # Why a turn was stopped (request_stop): the user pressed its Stop or sent
 # /stop ("user"), or a message sent meanwhile took its place ("interrupt",
 # busy_input_mode). A prompt Hermes ended as cancelled with no Stop from here
-# (a /stop from another Hermes app, say) was stopped by "hermes".
+# (a /stop from another Hermes app, say) was stopped by "hermes", and one that
+# must not go out by the "dashboard" itself (_prompt_until_stalled).
 STOP_REASONS = ("user", "interrupt")
 # What a stopped prompt answers when Hermes never had it, or never confirmed
 # the cancel (see _prompt_until_stalled).
@@ -1181,11 +1185,22 @@ async def _prompt_until_stalled(bridge, conn, job: dict, session_id: str, prompt
 
     stop = _stop_future(job)
     if prompt is None:
+        if job.get("before_prompt") is not None:
+            # A Board card's send writes down that Hermes may have it, before it may (card_send._about_to_prompt).
+            # When it can't, it says why: the turn ends here, and a Retry would give Hermes the card unrecorded.
+            why_not = await job["before_prompt"]()
+            if why_not and not stop.done():
+                stop.set_result("dashboard")
+                job["stop_message"], job["retry"] = why_not, False
         if stop.done():
             job["stop_outcome"] = "before_prompt"
             return _STOPPED_HERE
-        # Hermes has the prompt from now on (see _stays_ahead_of_steer).
-        job["prompted"] = True
+        gone = _receive_task(conn)
+        if gone is not None and gone.done():
+            raise HermesExited()  # the child died before the prompt: nothing of it was sent
+        # Hermes has the prompt from now on (see _stays_ahead_of_steer): what it said of the session before is
+        # no sign of the turn.
+        job["prompted"], job["heard"] = True, False
         prompt = asyncio.ensure_future(conn.prompt(
             prompt=[TextContentBlock(type="text", text=job["text_in"])],
             session_id=session_id,
@@ -2806,7 +2821,8 @@ class RetryRejected(Exception):
     "not_failed" (it completed, or was removed from its queue; a stopped one
     can be retried), "retried" (already), "refused" (Hermes refused it: it can't
     continue the session), "not_retryable" (Hermes failed it in a way that
-    rules out sending it again as it was: a lost turn, an unknown outcome),
+    rules out sending it again as it was: a lost turn, an unknown outcome; or
+    the dashboard stopped it, see _prompt_until_stalled),
     "busy" (its session can't take or queue another
     turn now), "handoff_done" (the hand-off it carried out was done since, by
     another turn), "handoff_running" (the hand-off it carried out is running
@@ -2838,7 +2854,8 @@ def _retryable_job(job_id: str) -> dict:
         raise RetryRejected("refused")
     if job.get("retry") is False:
         # Hermes said not to send it again as it was (see TurnFailure): its
-        # turn was lost, or may have run.
+        # turn was lost, or may have run. Or it is a Board card's, which the
+        # Board has to send.
         raise RetryRejected("not_retryable")
     if job.get("handoff") in live_handoffs():
         # Its suggestion was started again (Do it) after this attempt failed.
@@ -3036,13 +3053,14 @@ _STOPPED_SUMMARIES = {
     "user": "Stopped by you",
     "interrupt": "Stopped for your new message",
     "hermes": "Stopped by Hermes",
+    "dashboard": "Stopped by the dashboard",
 }
 
 
 def stopped_turn_note(job: dict) -> dict:
     """What a stopped turn says about how it ended (chat_stream's "stopped"
-    event): why (*reason*), a short *summary* for its run line, and a
-    *message* for its output."""
+    event): why (*reason*), a short *summary* for its run line, a *message*
+    for its output, and *retry* False when it can't be sent again from here."""
     reason = _stop_requested(job) or "hermes"
     outcome = job.get("stop_outcome") or "confirmed"
     if reason == "interrupt":
@@ -3052,6 +3070,8 @@ def stopped_turn_note(job: dict) -> dict:
     elif reason == "hermes":
         message = ("Hermes ended this run before it finished (a /stop from another Hermes app does that). "
                    "Retry sends the message again.")
+    elif reason == "dashboard":
+        message = job["stop_message"]
     elif outcome == "before_prompt":
         message = "You stopped this run before Hermes started on it. Retry sends the message again."
     elif outcome == "unconfirmed":
@@ -3059,7 +3079,8 @@ def stopped_turn_note(job: dict) -> dict:
                    "its own; this chat's next message waits for that. Retry sends the message again.")
     else:
         message = "You stopped this run. Anything Hermes already did stays done; Retry sends the message again."
-    return {"reason": reason, "summary": _STOPPED_SUMMARIES[reason], "message": message}
+    note = {"reason": reason, "summary": _STOPPED_SUMMARIES[reason], "message": message}
+    return {**note, "retry": False} if job.get("retry") is False else note
 
 
 def stoppable_chat_job(session_id: str, pending_job: str = "") -> dict | None:
@@ -3141,13 +3162,34 @@ def assign_handoff(job_id: str, handoff: str) -> None:
         job["handoff"] = handoff
 
 
+# The hand-offs whose message is on its way into a busy chat (handoff_starting).
+_handoffs_starting: set[str] = set()
+
+
+@contextlib.contextmanager
+def handoff_starting(handoff: str):
+    """Count *handoff* ("" for a message that is none) as live while its
+    message waits to be let into a busy chat, which can take seconds: no turn
+    has it yet (assign_handoff), and it must not be started again meanwhile."""
+    if handoff:
+        _handoffs_starting.add(handoff)
+    try:
+        yield
+    finally:
+        _handoffs_starting.discard(handoff)
+
+
 def live_handoffs() -> set[str]:
     """The hand-offs (see assign_handoff) whose turn is still running or
-    waiting: a request in this set must not be started again.
+    waiting, or on its way into its chat (handoff_starting): a request in
+    this set must not be started again.
 
     Safe to call from a worker thread (the Daily Overview's sync routes).
     """
-    return {j["handoff"] for j in list(_jobs.values()) if j.get("handoff") and not j.get("done")}
+    # Read before the job table: a hand-off's turn has it before it stops
+    # counting as on its way, so one of the two reads always finds it.
+    on_their_way = set(_handoffs_starting)
+    return on_their_way | {j["handoff"] for j in list(_jobs.values()) if j.get("handoff") and not j.get("done")}
 
 
 def get_jobs() -> dict[str, dict]:

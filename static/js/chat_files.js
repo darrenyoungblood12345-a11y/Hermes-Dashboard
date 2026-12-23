@@ -15,7 +15,12 @@
   var UNITS = ["KB", "MB", "GB", "TB", "PB"];
 
   // Each: {key, file, name, size, id, offset, sent, state, error, xhr, retries, timer}.
-  // One put back by an /undo is `restored`: its message was sent with it.
+  // One a message went in with, or may have, is `restored`: an /undo put it
+  // back, or its send got no answer. So is one beside the box that a message
+  // in a note has too (setAside). Its ✕ leaves the file on the dashboard.
+  // One an /undo put back is for that message's chat alone: `here` says
+  // whether that one is on screen (see shown). One that waits in a note with
+  // its message is `aside` (setAside): that says whether it shows all the same.
   // One named in a send that has no answer yet is `sending`.
   // state: queued | uploading | waiting (to retry) | done | failed.
   var uploads = [];
@@ -39,10 +44,24 @@
   function isBusy(upload) {
     return upload.state === "queued" || upload.state === "uploading" || upload.state === "waiting";
   }
-  function anyBusy() { return uploads.some(isBusy); }
-  function anyFailed() { return uploads.some(function (u) { return u.state === "failed"; }); }
-  function readyIds() {
-    return uploads.filter(function (u) { return u.state === "done"; }).map(function (u) { return u.id; });
+  // The files beside the box, which the next message takes along: what the
+  // user attached on this page, whichever chat is open, and what an /undo put
+  // back while its chat is on screen. In another chat that waits, unseen,
+  // until its own is opened again. So does one in a note, for its message.
+  function shown() { return uploads.filter(function (u) { return u.aside ? u.aside() : !u.here || u.here(); }); }
+  // A command, as the server tells one (slash_commands.split_slash_command).
+  var COMMAND = /^\s*\/[^\s\/]*(?:\s|$)/;
+  // The ones that go with *text*. The server refuses a command with a file,
+  // and says why; but one an /undo put back just stays beside the box, for
+  // the next message, so a second /undo can follow the first.
+  function goingWith(text) {
+    var command = COMMAND.test(text || "");
+    return shown().filter(function (u) { return !(command && u.here); });
+  }
+  function anyBusy() { return shown().some(isBusy); }
+  function anyFailed() { return shown().some(function (u) { return u.state === "failed"; }); }
+  function readyIds(text) {
+    return goingWith(text).filter(function (u) { return u.state === "done"; }).map(function (u) { return u.id; });
   }
 
   // ---- the tray ---------------------------------------------------------
@@ -94,13 +113,14 @@
   function render() {
     var box = tray();
     var input = textInput();
+    var files = shown();
     // Files alone are a message: the box may be empty while there are some.
-    if (input) input.required = uploads.length === 0;
+    if (input) input.required = files.length === 0;
     if (!box) return;
     while (box.firstChild) box.removeChild(box.firstChild);
-    uploads.forEach(function (upload) { box.appendChild(chip(upload)); });
+    files.forEach(function (upload) { box.appendChild(chip(upload)); });
     if (note) box.appendChild(el("div", "chat-upload-note", note));
-    box.hidden = uploads.length === 0 && !note;
+    box.hidden = files.length === 0 && !note;
   }
 
   function say(text) {
@@ -261,21 +281,81 @@
   }
 
   // The files of a message an /undo took out ({id, name, size}; no id: the
-  // dashboard has it no more), as finished uploads for the next message.
-  function restore(files) {
+  // dashboard has it no more), as finished uploads for the next message in
+  // its chat (here(): whether that one is on screen).
+  function restore(files, here) {
     var missing = [];
     files.forEach(function (file) {
       if (!file.id) {
         missing.push(file.name);
         return;
       }
-      if (uploads.some(function (u) { return u.id === file.id; })) return;
+      if (shown().some(function (u) { return u.id === file.id; })) return;
+      // Its message waits in a note too: the note's file is beside the box now as well.
+      var noted = uploads.filter(function (u) { return u.aside && u.id === file.id; })[0];
+      if (noted) {
+        delete noted.aside;
+        noted.here = here;
+        noted.restored = true;
+        return;
+      }
       uploads.push({
         key: nextKey++, file: null, name: file.name, size: file.size, id: file.id, offset: file.size, sent: file.size,
-        state: "done", error: "", xhr: null, retries: 0, timer: null, restored: true,
+        state: "done", error: "", xhr: null, retries: 0, timer: null, restored: true, here: here,
       });
     });
     say(missing.length ? "No longer on the dashboard, so attach again if needed: " + missing.join(", ") + "." : "");
+  }
+
+  // The entry in *files* for the same file as *upload*: itself, or the one an
+  // /undo made when it gave the file back.
+  function sameUpload(files, upload) {
+    if (files.indexOf(upload) >= 0) return upload;
+    return files.filter(function (u) { return !!u.id && u.id === upload.id; })[0];
+  }
+
+  // The files of a message that goes to a note under the box (chat.js
+  // showUnsentNote), or null: those its send named (*ids*), or, for a draft
+  // (no *ids*), those beside the box. They wait there with it, beside no box
+  // and in no send. They go back beside the box, of whichever chat is open by
+  // then, when the message does (putBack), or are removed with it, as their
+  // own ✕ would (remove). Once the note is gone with its page, *besideBox*
+  // says where they show without it.
+  // *stay*: they stay beside the box, which may still hold the message, and
+  // are the note's all the same: whatever becomes of them there, putBack
+  // brings them back.
+  function setAside(ids, besideBox, stay) {
+    var files = ids ? uploads.filter(function (u) { return ids.indexOf(u.id) >= 0; }) :
+      shown().filter(function (u) { return !u.sending; });
+    if (!files.length) return null;
+    function hide() {
+      files.forEach(function (u) { u.aside = besideBox; });
+      render();
+    }
+    if (stay) files.forEach(function (u) { u.restored = true; });
+    else hide();
+    return {
+      names: files.map(function (u) { return u.name; }),
+      hide: hide,
+      // Whether the box has other files beside it.
+      meetOthers: function () {
+        return shown().some(function (u) { return !u.sending && !sameUpload(files, u); });
+      },
+      putBack: function () {
+        files.forEach(function (file) {
+          var u = sameUpload(uploads, file) || file;
+          // Another message took it along: the dashboard has it still.
+          if (uploads.indexOf(u) < 0) uploads.push(u);
+          delete u.aside;
+          // One an /undo put back is its chat's alone again, unless it is put back in another.
+          if (u.here && !u.here()) delete u.here;
+        });
+        render();
+      },
+      remove: function () {
+        files.forEach(function (u) { if (u.aside === besideBox) drop(u, !!u.restored); });
+      },
+    };
   }
 
   function find(key) {
@@ -290,7 +370,7 @@
     if (upload.timer) clearTimeout(upload.timer);
     if (upload.xhr) { try { upload.xhr.abort(); } catch (e) { /* already over */ } }
     if (upload.id && !keepOnServer) request("DELETE", "/chat/files/" + upload.id, null, null, null, function () {});
-    if (!uploads.length) note = "";
+    if (!shown().length) note = "";
     render();
     pump();
   }
@@ -311,7 +391,8 @@
     var remove = closest(event.target, "[data-upload-remove]");
     if (remove) {
       var gone = find(remove.getAttribute("data-upload-remove"));
-      // The chat's history may name a restored file: it stays on the dashboard.
+      // A message in the chat's history may name a restored file, and its
+      // Retry sends it again: it stays on the dashboard.
       if (gone && !gone.sending) drop(gone, !!gone.restored);
       return;
     }
@@ -389,7 +470,7 @@
   document.body.addEventListener("htmx:configRequest", function (event) {
     var detail = event.detail || {};
     if (!detail.elt || !detail.elt.matches || !detail.elt.matches("form.chat-input") || !detail.parameters) return;
-    var ids = readyIds();
+    var ids = readyIds(detail.parameters.text);
     if (ids.length) detail.parameters.attachment = ids;
   });
 
@@ -409,7 +490,11 @@
       // However it ends. When its page was left meanwhile (hx-boost), no
       // htmx event about it reaches the body.
       var xhr = detail.xhr;
-      if (xhr) xhr.addEventListener("loadend", function () { settleFiles(ids, xhr.status >= 200 && xhr.status < 400); });
+      if (xhr) {
+        xhr.addEventListener("loadend", function () {
+          settleFiles(ids, xhr.status >= 200 && xhr.status < 400, mayHaveGoneIn(xhr));
+        });
+      }
     }
   });
 
@@ -431,28 +516,37 @@
     render();
   }
 
-  // The files a send took are the message's now; a refused send keeps them.
-  function settleFiles(ids, taken) {
+  // Whether a send may have gone in although nothing says so: no answer came
+  // (status 0), or a server error did.
+  function mayHaveGoneIn(xhr) { return !!xhr && (!xhr.status || xhr.status >= 500); }
+
+  // The files a send took are the message's now; one it did not take keeps
+  // them beside the box, and they may be the message's all the same (unsure).
+  function settleFiles(ids, taken, unsure) {
     markSending(ids, false);
-    if (taken) uploads.filter(function (u) { return ids.indexOf(u.id) >= 0; }).forEach(function (u) { drop(u, true); });
+    uploads.filter(function (u) { return ids.indexOf(u.id) >= 0; }).forEach(function (u) {
+      if (taken || unsure) u.restored = true;
+      if (taken) drop(u, true);
+    });
   }
 
   document.body.addEventListener("htmx:afterRequest", function (event) {
     var detail = event.detail || {};
     if (!wasSend(detail)) return;
     var sent = sentIds(detail);
-    settleFiles(sent, !!detail.successful);
+    settleFiles(sent, !!detail.successful, mayHaveGoneIn(detail.xhr));
     // What a note said about the message is over with it.
-    if (detail.successful && !sent.length && note && !uploads.length) say("");
+    if (detail.successful && !sent.length && note && !shown().length) say("");
   });
 
-  // hx-boost swaps the page under this script: show the tray again.
+  // hx-boost swaps the page under this script: show the tray again. So does
+  // opening another chat, whose files are other ones (shown).
   document.body.addEventListener("htmx:afterSettle", function () {
     if (uploads.length || note) render();
   });
 
   window.addEventListener("beforeunload", function (event) {
-    if (!anyBusy()) return;
+    if (!uploads.some(isBusy)) return;
     event.preventDefault();
     event.returnValue = "";
   });
@@ -483,12 +577,16 @@
     }).catch(function () { return NO_CLIPBOARD; });
   }
 
-  // For tests and the console, and chat.js (/paste, /undo).
+  // For tests and the console, and chat.js (/paste, /undo, "+ New chat", the
+  // notes under the box). uploads(text): the files that go with it, or with
+  // no text all beside the box.
   window.HermesChatFiles = {
     add: add,
     restore: restore,
+    setAside: setAside,
+    render: render,
     pasteFromClipboard: pasteFromClipboard,
-    uploads: function () { return uploads; },
+    uploads: goingWith,
     humanSize: humanSize,
   };
 })();

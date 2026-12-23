@@ -88,6 +88,15 @@ def _mirror(entry, taken: set[str]) -> Agent | None:
     )
 
 
+def _why_taken(agent_id: str, local_id: str) -> str:
+    if agent_id == local_id:
+        return "that is the local agent's id"
+    if agent_id in RESERVED_AGENT_IDS:
+        return ("that is one of the Board's own ids. Give it another; to keep its copy, rename "
+                f"{AGENTS_DIR / agent_id} to the new id first, then change the id in the file")
+    return "an earlier mirror has that id"
+
+
 def _read(path: Path) -> tuple[Agent, tuple[Agent, ...]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -105,13 +114,12 @@ def _read(path: Path) -> tuple[Agent, tuple[Agent, ...]]:
         label=_text(named.get("label"), LABEL_CHARS) or LOCAL_AGENT.label,
         tag=_text(named.get("tag"), TAG_CHARS) or LOCAL_AGENT.tag,
     )
-    mirrors, taken = [], {local.id}
+    mirrors, taken = [], {local.id, *RESERVED_AGENT_IDS}
     entries = data.get("mirrors") if isinstance(data.get("mirrors"), list) else []
     for entry in entries:
         agent_id = entry.get("id") if isinstance(entry, dict) else None
         if isinstance(agent_id, str) and agent_id in taken:
-            whose = "that is the local agent's id" if agent_id == local.id else "an earlier mirror has that id"
-            logger.warning("%s: skipping the mirror %r: %s", path, agent_id, whose)
+            logger.warning("%s: skipping the mirror %r: %s", path, agent_id, _why_taken(agent_id, local.id))
             continue
         mirror = _mirror(entry, taken)
         if mirror is None:

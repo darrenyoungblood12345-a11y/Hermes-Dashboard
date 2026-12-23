@@ -17,6 +17,10 @@ It goes by pattern, so it catches the shapes below and can miss others:
 - PEM private-key blocks;
 - `Bearer …`, and bare tokens of a well-known shape (_TOKENS).
 
+Words after a label that say it has no value, or why it was refused, stay
+("DB_PASSWORD: unbound variable", "token: 401 Unauthorized"). The rule is
+agent_collector.NO_VALUE, so that a mirror's collector and this agree on it.
+
 Every pattern is anchored (at the start of a run of name characters, at a
 literal) so that a long line is read once, not once per character.
 """
@@ -25,6 +29,8 @@ from __future__ import annotations
 import json
 import re
 from functools import lru_cache
+
+from app.services.agent_collector import NO_VALUE
 
 REDACTED = "[REDACTED]"
 
@@ -166,12 +172,20 @@ def _labelled_span(text: str, label: re.Match, kind: str) -> tuple[int, int] | N
     """Where the secret after *label* is, or None when what follows is no
     literal secret (nothing, a placeholder, code, another flag)."""
     start = label.end()
+    if NO_VALUE.match(text, start):
+        return None  # "DB_PASSWORD: unbound variable" says that there is none
     prefix = _STRING_PREFIX.match(text, start)
     if prefix is not None:
         start = prefix.end()
     span = _quoted_span(text, start)
     quoted = span is not None
     if span is None:
+        # In the text, not the value: os.environ["X"] runs past the quote the
+        # value ends at. And before its end is looked for: one long line of
+        # "token=[token=[…" took time by the square of its length.
+        scheme = _SCHEME.match(text, start) if kind == "authorization" else None
+        if _NOT_LITERAL.match(text, scheme.end() if scheme else start):
+            return None
         value = (_BARE if kind == "secret" else _HEADER_VALUE).match(text, start)
         if value is None:
             return None
@@ -186,8 +200,7 @@ def _labelled_span(text: str, label: re.Match, kind: str) -> tuple[int, int] | N
     if not value.strip() or _SHELL_REF.match(value):
         return None
     if not quoted:
-        # From the text, not the value: os.environ["X"] runs past the quote the value ends at.
-        if _NOT_LITERAL.match(text, start) or _is_plain(value):
+        if _is_plain(value):
             return None
         if label["sep"] is None and value.startswith("-"):
             return None  # --no-password -h host: the next flag
@@ -237,7 +250,8 @@ _CURL_LINE = re.compile(r"\bcurl\b[^\n]*")
 _CURL_USER = re.compile(r"(?<![\w-])(?:-u|--user)(?:=|[ \t]+)")
 # sshpass's own options, then -p and the password (attached or not): never the -p of the command it runs.
 _SSHPASS = re.compile(r"\bsshpass(?:[ \t]+-[vVhe]|[ \t]+-[fdP][ \t]*\S+)*[ \t]+-p[ \t]*")
-_BEARER = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+# Not "Bearer undefined": JavaScript's word for a variable that isn't there.
+_BEARER = re.compile(r"(?i)(\bBearer[ \t]+)(?!undefined(?![\w.~+/=-]))[A-Za-z0-9._~+/=-]{6,}")
 # Tokens known by their shape, wherever they stand.
 _TOKENS = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"

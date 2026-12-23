@@ -9,35 +9,35 @@
      frozen at WORKING (their streams never reattach), old sections, and the
      whole transcript kept in localStorage. Back now reloads the page instead. #}
   <meta name="htmx-config" content='{"historyCacheSize": 0, "refreshOnHistoryMiss": true}'>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261222-rc1">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261222-fx2">
   <script src="/static/js/htmx.min.js"></script>
   {# Before Alpine: it registers Alpine.data("modal") on alpine:init. #}
-  <script src="/static/js/modal.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/modal.js?v=20261222-fx2" defer></script>
   <script src="/static/js/alpine.min.js" defer></script>
-  <script src="/static/js/chat.js?v=20261222-rc1" defer></script>
-  <script src="/static/js/mirror_chat.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/chat.js?v=20261222-fx2" defer></script>
+  <script src="/static/js/mirror_chat.js?v=20261222-fx2" defer></script>
   {# Files for a chat message: upload chips under the chat, and their ids in the send. #}
-  <script src="/static/js/chat_files.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/chat_files.js?v=20261222-fx2" defer></script>
   {# Names the new value in a global-setting select's hx-confirm (Model, Reasoning effort). #}
-  <script src="/static/js/confirm-select.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/confirm-select.js?v=20261222-fx2" defer></script>
   {# Locks a project card or modal while an action that re-renders it is pending. #}
-  <script src="/static/js/project-card.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/project-card.js?v=20261222-fx2" defer></script>
   {# /projects and /repos on a wide screen: one open card sits beside the list. #}
-  <script src="/static/js/split.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/split.js?v=20261222-fx2" defer></script>
   {# Keeps the Hermes page's fold cards as they were left, and their summaries current. #}
-  <script src="/static/js/fold.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/fold.js?v=20261222-fx2" defer></script>
   {# Drags a Board card to another column: it clicks the card's own move button. #}
-  <script src="/static/js/board.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/board.js?v=20261222-fx2" defer></script>
   {# Brings the current page's tab into view where the nav scrolls sideways (a phone). #}
-  <script src="/static/js/nav.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/nav.js?v=20261222-fx2" defer></script>
   {# The Economics tab's hashrate chart: its crosshair and readout. #}
-  <script src="/static/js/econ-chart.js?v=20261222-rc1" defer></script>
+  <script src="/static/js/econ-chart.js?v=20261222-fx2" defer></script>
 </head>
 {# hx-headers: every htmx request names the assets this tab loaded (the ?v= above).
    A boosted navigation swaps this element's content and leaves its attributes, so
    a tab opened before a deploy keeps saying so, and its next navigation is made a
    full page load (main.fresh_assets_on_navigation). #}
-<body hx-boost="true" hx-headers='{"X-Asset-Version": "20261222-rc1"}'>
+<body hx-boost="true" hx-headers='{"X-Asset-Version": "20261222-fx2"}'>
   {# Past the nav from the keyboard: shown only while it has focus. htmx
      doesn't boost a link to a #fragment. #}
   <a href="#main" class="skip-link">Skip to content</a>

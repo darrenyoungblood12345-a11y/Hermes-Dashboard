@@ -35,7 +35,7 @@ USED_IF_THERE = {
         "message_uid", "absorbed_message_uids",
     ),
     "session_model_usage": (
-        "session_id", "model", "billing_provider", "billing_mode", "billing_base_url", "input_tokens",
+        "session_id", "model", "billing_provider", "billing_mode", "billing_base_url", "task", "input_tokens",
         "output_tokens", "cache_read_tokens", "cache_write_tokens", "estimated_cost_usd", "actual_cost_usd",
         "last_seen",
     ),

@@ -178,7 +178,10 @@ def _mining_card(source: dict, source_id: str, hours: int, worker: str, now: flo
     The wallet's stats (the snapshot), its history and the estimate are asked
     for on their own: the card is unavailable only when all three are
     missing, and without the stats it keeps the chart and the estimate and
-    says only the wallet's current figures are missing ("no_stats")."""
+    says only the wallet's current figures are missing ("no_stats"). A
+    history that couldn't be read ("no_history") is not one without
+    hashrate, nor is a range that the last good one doesn't reach: an empty
+    chart says so ("no_chart")."""
     wallet = source["wallet"]
     snapshot = moneroocean.get_pool_snapshot(wallet)
     history = moneroocean.get_hashrate_history(wallet)
@@ -193,6 +196,8 @@ def _mining_card(source: dict, source_id: str, hours: int, worker: str, now: flo
         "month_usd": _times(estimate["usd_day"], economics.DAYS_PER_MONTH) if estimate else None,
         "seen": _seen(estimate),
         "no_stats": moneroocean.NO_STATS if snapshot is None else "",
+        "no_history": moneroocean.NO_HISTORY if history is None else "",
+        "no_chart": moneroocean.NO_HISTORY if history is None or history["stale"] else "",
         "errors": snapshot["errors"] if snapshot else [],
         # When what is shown was fetched: the stats, else the history.
         "updated": _clock((snapshot or history or {}).get("fetched_at"), now),

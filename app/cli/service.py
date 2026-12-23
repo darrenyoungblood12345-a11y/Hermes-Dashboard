@@ -15,9 +15,11 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from xml.sax.saxutils import unescape
 
 from app import settings as app_settings
 from app.cli import DEFAULT_WAIT_S, REPO_ROOT
@@ -41,6 +43,17 @@ VALUE_VARIABLES = (
     (app_settings.PORT_ENV, lambda settings: str(settings.server.port)),
     (app_settings.HERMES_BIN_ENV, lambda settings: settings.hermes.bin),
 )
+# The PATH a service starts with, instead of the installing shell's: launchd's,
+# and systemd's default (systemd.exec(5); a distribution may add to it).
+SERVICE_PATH = {
+    LINUX: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    MACOS: "/usr/bin:/bin:/usr/sbin:/sbin",
+}
+# Where Hermes was found, as the service's file holds it.
+FOUND_LINE = {
+    LINUX: re.compile(rf'^Environment="{app_settings.HERMES_FOUND_ENV}=(.*)"\n', re.MULTILINE),
+    MACOS: re.compile(rf"\t\t<key>{app_settings.HERMES_FOUND_ENV}</key>\n\t\t<string>(.*)</string>\n"),
+}
 
 
 def run_command(argv: list[str]) -> int:
@@ -66,11 +79,31 @@ def system_of(platform: str) -> str | None:
     return None
 
 
-def service_environment(environ=None) -> dict[str, str]:
+def _hermes_program(env) -> str | None:
+    """The Hermes program a dashboard with the environment *env* starts, None
+    when there is none to start."""
+    env = {"PATH": "", **env}
+    return shutil.which(app_settings.hermes_bin(app_settings.load(environ=env), env), path=env["PATH"])
+
+
+def _shells_hermes(env) -> str | None:
+    """The Hermes program the installing shell finds, None when there is none.
+    A shell the service started (Hermes's terminal, say) also has where an
+    earlier install found one. That counts only when its own PATH has none: a
+    newer Hermes may be first on it by now."""
+    earlier = os.path.basename(env.get(app_settings.HERMES_FOUND_ENV, ""))
+    if earlier and shutil.which(earlier, path=env.get("PATH", "")):
+        env = {key: value for key, value in env.items() if key != app_settings.HERMES_FOUND_ENV}
+    return _hermes_program(env)
+
+
+def service_environment(environ=None, system: str = MACOS if sys.platform == "darwin" else LINUX) -> dict[str, str]:
     """HERMES_HOME, the data folder and the settings file, for the ones the
     installing shell moves from where they would be without it; then the
     address, the port and the Hermes program, for the ones it changes from
-    what the settings file gives (a port that isn't one changes nothing)."""
+    what the settings file gives (a port that isn't one changes nothing);
+    then where it finds the Hermes program, unless the service, which has
+    another PATH, finds the same one by itself."""
     env = os.environ if environ is None else environ
     carried = {}
     for variable, where in PATH_VARIABLES:
@@ -88,6 +121,12 @@ def service_environment(environ=None) -> dict[str, str]:
         if variable == app_settings.HERMES_BIN_ENV and "/" in value:
             value = os.path.abspath(os.path.expanduser(value))
         carried[variable] = value
+    found = app_settings.HERMES_FOUND_ENV
+    by_itself = {key: value for key, value in env.items() if key != found}
+    here, there = _shells_hermes(env), _hermes_program({**by_itself, "PATH": SERVICE_PATH[system]})
+    # The same file can have two names: /bin is often a link to /usr/bin.
+    if here and (there is None or os.path.realpath(there) != os.path.realpath(here)):
+        carried[found] = os.path.abspath(here)
     return carried
 
 
@@ -164,11 +203,39 @@ def launchd_plist(label: str, repo: Path, environment: dict[str, str], output: P
 
 
 def render(system: str, name: str, repo: Path = REPO_ROOT, environ=None) -> str:
-    """The file install writes, for the installing shell's environment."""
-    environment = service_environment(environ)
+    """The file install writes, for the installing shell's environment. A
+    shell that finds no Hermes (an update over ssh, say, with a shorter PATH)
+    knows no better than the file that is there: the service keeps the one it
+    has."""
+    env = os.environ if environ is None else environ
+    environment = service_environment(env, system)
+    if _shells_hermes(env) is None:
+        environment.update(_found_before(system, name))
     if system == LINUX:
         return systemd_unit(name, repo, environment)
     return launchd_plist(name, repo, environment, log_file(environ))
+
+
+def _apart_from_found(system: str, text: str) -> str:
+    """An installed file's text without where Hermes was found. That is
+    install's own note, another one in another shell or once Hermes has
+    moved, so it doesn't tell whose file it is."""
+    text = FOUND_LINE[system].sub("", text)
+    return text.replace("\t<key>EnvironmentVariables</key>\n\t<dict>\n\t</dict>\n", "")
+
+
+def _found_before(system: str, name: str) -> dict[str, str]:
+    """Where the file that is there says Hermes was found, as its variable;
+    {} when it doesn't say, or can't be read."""
+    try:
+        line = FOUND_LINE[system].search(_read(service_file(system, name)) or "")
+    except OSError:
+        return {}
+    if line is None:
+        return {}
+    # The value as _environment_line and plistlib escaped it.
+    value = re.sub(r"\\(.)", r"\1", line[1]).replace("%%", "%") if system == LINUX else unescape(line[1])
+    return {app_settings.HERMES_FOUND_ENV: value}
 
 
 def _difference(path: Path, there: str, wanted: str) -> str:
@@ -208,7 +275,8 @@ def install(system: str, name: str, force: bool, repo: Path) -> int:
         print(f"No Python environment at {repo / '.venv'}: create it first with `uv sync` in {repo}.", file=sys.stderr)
         return 1
     there = _read(path)
-    if there is not None and there != wanted and not force:
+    own = there is not None and _apart_from_found(system, there) == _apart_from_found(system, wanted)
+    if there is not None and not own and not force:
         print(f"A different file is already at {path}. The difference:\n", file=sys.stderr)
         print(_difference(path, there, wanted), file=sys.stderr)
         print(f"Nothing was changed. To replace it, run `{_same_command(name, system, 'install')} --force`.",
@@ -237,6 +305,10 @@ def install(system: str, name: str, force: bool, repo: Path) -> int:
                   file=sys.stderr)
             return code
     print(f"Installed and started. See how it is with `{_same_command(name, system, 'status')}`.")
+    found = service_environment(system=system).get(app_settings.HERMES_FOUND_ENV)
+    if found:
+        print(f"It runs the Hermes this shell finds, {found}. "
+              f"If you move it, run `{_same_command(name, system, 'install')}` again.")
     if system == LINUX:
         print("To keep it running after you log out, and start it at boot: loginctl enable-linger $USER")
     return 0
@@ -249,7 +321,7 @@ def uninstall(system: str, name: str, force: bool, repo: Path) -> int:
         print(f"Nothing to remove: there is no {path}.")
         return 0
     wanted = render(system, name, repo)
-    if there != wanted and not force:
+    if _apart_from_found(system, there) != _apart_from_found(system, wanted) and not force:
         print(f"{path} is not the file install would write here, so it may not be this dashboard's. "
               "The difference:\n", file=sys.stderr)
         print(_difference(path, there, wanted), file=sys.stderr)

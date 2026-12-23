@@ -28,6 +28,8 @@ def cost(request: Request, period: str = "day"):
         agent_sync.ensure_all_fresh()
         # First, and kept for the error branch: the Claude Cloud, Claude Pro
         # and Codex cards read dashboard.db, and show without Hermes's state.db.
+        # The summary comes right after them, to count the reading their
+        # provider cards were made from (get_plan_cards).
         context["plans"] = get_plan_cards(period)
         return templates.TemplateResponse(request, "partials/cost.html", {
             **context, "summary": get_cost_summary(period),

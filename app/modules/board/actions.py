@@ -38,9 +38,9 @@ def board_card_create(
                            branch, pr_url, project_slug, session_id, session_agent)
     try:
         # The form's key: sent again (Post card after an answer that looked
-        # like an error), it gets the card it posted. A form from before the
-        # key has none, and posts as it did.
-        card = board.create_card(**fields, create_key=create_key)
+        # like an error), it gets the card it posted, even with From changed
+        # since. A form from before the key has none, and posts as it did.
+        card = board.create_card(**fields, form_key=create_key)
     except ValueError as e:
         # The New card dialog stays open with what was typed.
         return _form_error(request, str(e))

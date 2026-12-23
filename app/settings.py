@@ -18,7 +18,7 @@ the wrong type keeps its default and is listed in Settings.problems, which
 one setting, not the whole dashboard.
 
 agent.id is stored on Board cards: after a change to it, the cards posted under
-the old id no longer count as the local agent's.
+the old id no longer count as the local agent's (`serve` and `doctor` say so).
 
 The file, with its defaults:
 
@@ -27,7 +27,7 @@ The file, with its defaults:
       port: 5050             # 1 to 65535
       trusted_network: false # true: no sign-in asked beyond this machine
     hermes:
-      bin: ""                # "": `hermes` on PATH, else ~/.local/bin/hermes
+      bin: ""                # "": where `service install` found it, else on PATH, else ~/.local/bin/hermes
       web_ui_url: ""         # Hermes's own web UI (http or https); "": no link shown
     agent:                   # how the local Hermes agent is named on the pages
       id: local              # lowercase letters, digits and "-", starting with a letter
@@ -61,6 +61,9 @@ HERMES_HOME_ENV = "HERMES_HOME"
 HOST_ENV = "HERMES_OS_DASHBOARD_HOST"
 PORT_ENV = "HERMES_OS_DASHBOARD_PORT"
 HERMES_BIN_ENV = "HERMES_OS_DASHBOARD_HERMES_BIN"
+# No override, and not for a person to set: where the shell `service install`
+# ran in found the Hermes program. The service has another PATH (hermes_bin).
+HERMES_FOUND_ENV = "HERMES_OS_DASHBOARD_HERMES_FOUND"
 
 SETTINGS_FILE_NAME = "dashboard.yaml"
 
@@ -356,10 +359,16 @@ def reload() -> Settings:
     return _current
 
 
-def hermes_bin(settings: Settings | None = None) -> str:
+def hermes_bin(settings: Settings | None = None, environ: Mapping[str, str] | None = None) -> str:
     """The `hermes` program to run: the setting, else the one on PATH, else
-    where Hermes's installer puts it (a service's PATH often lacks ~/.local/bin)."""
+    where Hermes's installer puts it (a service's PATH often lacks ~/.local/bin).
+    A program the setting gives by name, or not at all, is first looked for
+    where `service install` found it (HERMES_FOUND_ENV)."""
+    env = os.environ if environ is None else environ
     chosen = (settings or current()).hermes.bin
+    found = env.get(HERMES_FOUND_ENV, "")
+    if os.path.basename(found) == (chosen or "hermes") and shutil.which(found):
+        return found
     if chosen:
         return str(Path(chosen).expanduser())
-    return shutil.which("hermes") or str(Path.home() / ".local" / "bin" / "hermes")
+    return shutil.which("hermes", path=env.get("PATH")) or str(Path.home() / ".local" / "bin" / "hermes")

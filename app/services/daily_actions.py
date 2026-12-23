@@ -6,7 +6,8 @@ instead of silently mutating state from the Home page. The hand-off carries a
 token naming the suggestion, and the suggestion is marked done only once the
 chat turn sent with that token completes, so a failed or never-sent hand-off
 can be run again. While that turn runs (or waits) the suggestion is in
-progress, and it is not handed off again.
+progress, and it is not handed off again. A prompt that comes without its
+token (its chat was left meanwhile) is known by its text (find_handoff).
 """
 import hashlib
 import json
@@ -18,6 +19,8 @@ from app.services.chat import live_handoffs
 
 # How every version's example rows (dashboard_db.SEED_ROWS) start.
 EXAMPLE_PREFIX = "Example entry:"
+# The line every hand-off prompt opens with (build_chat_prompt).
+PROMPT_OPENING = "Do this Daily Overview suggestion now in this chat."
 
 
 def is_example_summary(summary: str | None) -> bool:
@@ -115,7 +118,7 @@ def build_chat_prompt(suggestion: dict) -> str:
     text = suggestion.get("text") or ""
 
     parts = [
-        "Do this Daily Overview suggestion now in this chat.",
+        PROMPT_OPENING,
         "Keep the work visible here: use tools when useful, ask me only if the action is unsafe or genuinely ambiguous, and report what you did.",
         f"Suggestion: {text}",
         f"Action type: {action_type}",
@@ -123,6 +126,34 @@ def build_chat_prompt(suggestion: dict) -> str:
     if payload:
         parts.append("Action payload:\n```json\n" + json.dumps(payload, indent=2, sort_keys=True) + "\n```")
     return "\n\n".join(parts)
+
+
+def is_handoff_prompt(text: str) -> bool:
+    """Whether *text* opens as every hand-off prompt does, with PROMPT_OPENING
+    as a line of its own. A message that quotes that line further down, or
+    goes on after it on the same line, is the user's own."""
+    return text.strip().split("\n", 1)[0].rstrip() == PROMPT_OPENING
+
+
+def find_handoff(text: str) -> tuple[str, int, dict] | None:
+    """(date, index, suggestion) of the stored suggestion whose hand-off
+    prompt *text* is, for a prompt that came without its token; None when
+    none has it (it was rewritten since, or the text was edited). Of the same
+    suggestion on several days it is the newest: done there, it must not run
+    again as an older day's."""
+    from app.services.autosend import is_handoff_text
+
+    conn = get_dashboard_db_reader()
+    try:
+        rows = conn.execute("SELECT date, summary, suggestions_json FROM daily_overview ORDER BY date DESC").fetchall()
+    finally:
+        conn.close()
+    return next((
+        (row["date"], index, suggestion)
+        for row in rows if not is_example_summary(row["summary"])
+        for index, suggestion in enumerate(parse_suggestions(row["suggestions_json"]))
+        if is_handoff_text(text, suggestion)
+    ), None)
 
 
 def handoff_token(date: str, index: int, suggestion: dict) -> str:
