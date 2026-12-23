@@ -29,6 +29,7 @@ file and re-touches it every minute.) Before the gateway ran cron, the
 session was `cron_<job_id>_<YYYYMMDD_HHMMSS>`; since, it is `local-<sha256>`,
 and only its admission names the job (cron_run_sql).
 """
+import json
 import logging
 import re
 import sqlite3
@@ -39,20 +40,27 @@ from datetime import datetime
 
 from app.agent_context import Agent, current_agent
 from app.cache import swr_cache
+from app.config import HERMES_HOME
 from app.db import StateDbUnavailable, delegated_session_sql, query_state_db, state_db_columns
 from app.hermes_cli import run_hermes
 
 logger = logging.getLogger(__name__)
 
+# Hermes's own store of the jobs `cron list` prints (its cron/jobs.py). Opened
+# only for a list that has an id twice, to tell which row is the job's.
+CRON_JOBS_PATH = HERMES_HOME / "cron" / "jobs.json"
+
 JOB_HEADER_RE = re.compile(r"^\s{0,4}([0-9a-f]{8,16})\s+\[([\w-]+)\]\s*$")
-FIELD_RE = re.compile(r"^\s+([A-Za-z ]+):\s+(.*)$")
-# The rows Hermes prints under a job (hermes_cli/cron.py _job_rows, each
-# `    {label + ':':<11}{value}`, and _job_warnings): a multi-line last-run
-# error goes on until one of these, a job, or the blank line after the job.
-JOB_ROW_RE = re.compile(
-    r"^ {4}(?:(?:Name|Schedule|Repeat|Next run|Overdue|Deliver|Skills|Script|Monitor|Changed|Mode|Timezone"
-    r"|Grace|Workdir|Python|Last run|Dispatch|Execution):\s|⚠ |Delivery still in progress)"
-)
+JOB_NAME_RE = re.compile(r"^\s+Name:")
+# A row of a job. One with nothing after its label, as a script that prints a
+# list of its own can leave a job that never ran, says nothing and is no row.
+FIELD_RE = re.compile(r"^\s+([A-Za-z ]+):\s+(\S.*)$")
+# The rows Hermes prints under a job below its `Last run:` (hermes_cli/cron.py
+# _job_rows, each `    {label + ':':<11}{value}`, and _job_warnings): a
+# multi-line last-run error goes on until one of these, a job, or the blank
+# line after the job. Not the rows above it (`Name:`, `Schedule:`, …): a line
+# like those is the script's own output, and the reason it failed may follow.
+JOB_ROW_RE = re.compile(r"^ {4}(?:(?:Dispatch|Execution):\s|⚠ |Delivery still in progress)")
 # What `cron list` may print after the last job (_warn_if_gateway_not_running).
 LIST_FOOTER_RE = re.compile(r"^ {2}⚠ +Scheduler is not ready")
 # Hermes adds this to a failed last run, after its error (_last_run_display).
@@ -125,24 +133,90 @@ def _time_value(value: str) -> str:
     return "" if value.strip().lower() in NO_TIME_VALUES else value
 
 
+def _job_header(lines: list[str], index: int) -> re.Match | None:
+    """The header of a job at lines[index], where Hermes prints the job's
+    `Name:` row right below it. Without that row it is a line of a script's
+    output, e.g. a container's id and state ("3f2a9c1b7d4e [running]")."""
+    below = lines[index + 1] if index + 1 < len(lines) else ""
+    return JOB_HEADER_RE.match(lines[index]) if JOB_NAME_RE.match(below) else None
+
+
 def _ends_error(lines: list[str], index: int) -> bool:
     """Whether lines[index] ends a multi-line last-run error: a row of the
     job, the next job, or a blank line with nothing of the error after it
     (the blank line Hermes prints after each job). A blank line within the
     error, e.g. in a script's output, keeps it going."""
     line = lines[index]
-    if JOB_HEADER_RE.match(line) or JOB_ROW_RE.match(line):
+    if _job_header(lines, index) or JOB_ROW_RE.match(line):
         return True
     if line.strip():
         return False
-    rest = next((later for later in lines[index + 1:] if later.strip()), None)
-    return rest is None or bool(JOB_HEADER_RE.match(rest) or JOB_ROW_RE.match(rest) or LIST_FOOTER_RE.match(rest))
+    rest = next((later for later in range(index + 1, len(lines)) if lines[later].strip()), None)
+    return rest is None or bool(_job_header(lines, rest) or JOB_ROW_RE.match(lines[rest])
+                                or LIST_FOOTER_RE.match(lines[rest]))
 
 
 @swr_cache(CRON_LIST_FRESH_S, CRON_LIST_MAX_STALE_S)
 def get_cron_jobs() -> list[dict]:
     # --all includes paused jobs (hidden by default), header shows [paused]
-    return parse_cron_list(run_hermes("cron", "list", "--all", timeout=15), time.time())
+    return _own_rows(parse_cron_list(run_hermes("cron", "list", "--all", timeout=15), time.time()))
+
+
+def _stored_jobs() -> dict[str, dict]:
+    """The jobs in Hermes's own store, by id and in its order; {} when it
+    can't be read as one. An id it has twice comes without a job: nothing
+    tells which of the two an action would reach."""
+    try:
+        stored = json.loads(CRON_JOBS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    jobs = stored.get("jobs") if isinstance(stored, dict) else stored
+    by_id: dict[str, dict] = {}
+    for job in jobs if isinstance(jobs, list) else []:
+        if isinstance(job, dict) and isinstance(job.get("id"), str):
+            by_id[job["id"]] = {} if job["id"] in by_id else job
+    return by_id
+
+
+def _own_rows(jobs: list[dict]) -> list[dict]:
+    """The jobs of a list that has an id twice, each once: Hermes's own store
+    tells them from the older listing a failed script's output can hold
+    (parse_cron_list). A job's own row has the name its id has in the store;
+    of several that have it, the one most like the job as it is now
+    (_likeness). The other rows are that output's, and so are those of ids
+    the store doesn't have.
+
+    What the store doesn't settle stays as it was, ambiguous: an id it has
+    twice itself, or under another name; and every one when it can't be read
+    or has none of these jobs (the list of a sticky profile, another home's:
+    the card would go empty)."""
+    if not any(job["ambiguous"] for job in jobs):
+        return jobs
+    kept, settled = [], False
+    for job_id, stored in _stored_jobs().items():
+        rows = [job for job in jobs if job["id"] == job_id]
+        name = str(stored.get("name") or "").strip()
+        named = [job for job in rows if name and job["name"] == name]
+        if named:
+            own = max(named, key=lambda job: _likeness(job, stored))
+            rows, settled = [{**own, "ambiguous": False}], True
+        kept += rows
+    return kept if settled else jobs
+
+
+def _likeness(job: dict, stored: dict) -> tuple:
+    """How like the job in Hermes's store a listed row is, to compare the rows
+    of one job by: paused or not as it is (the one state both word alike),
+    then its last run, its schedule and its next run."""
+    return (
+        (job["state"] == "paused") == (stored.get("state") == "paused"),
+        _timestamp(job["last_run"]) or 0,
+        job["schedule"] == stored.get("schedule_display"),
+        _timestamp(job["next_run"]) or 0,
+        # Alike so far: what Hermes flags came with time (the scheduler stopped).
+        job["hermes_overdue"],
+        job["needs_attention"],
+    )
 
 
 def parse_cron_list(output: str, listed_at: float) -> list[dict]:
@@ -151,6 +225,7 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
     last sync."""
     jobs = []
     current = None
+    ran = False  # the current job's `Last run:` row has been read
     error_lines = None  # a multi-line last-run error's lines, while they go on
     lines = output.splitlines()
     for index, line in enumerate(lines):
@@ -160,13 +235,14 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
                 continue
             _end_error(current, error_lines)
             error_lines = None
-        header = JOB_HEADER_RE.match(line)
+        header = _job_header(lines, index)
         if header:
             current = {
                 "id": header.group(1),
                 "state": header.group(2),
                 "name": "",
                 "schedule": "",
+                "skills": [],
                 "next_run": "",
                 "last_run": "",
                 "last_status": "",
@@ -180,10 +256,11 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
                 "listed_at": listed_at,
             }
             jobs.append(current)
+            ran = False
             continue
         if current is None:
             continue
-        if "Delivery failed" in line:
+        if line.strip().startswith("⚠ Delivery failed"):  # an older Hermes's
             current["needs_attention"] = True
             current["last_status"] = "delivery failed"
             continue
@@ -191,13 +268,17 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
             current["needs_attention"] = True
             continue
         field = FIELD_RE.match(line)
-        if not field:
+        # Hermes prints a job's name, schedule and times down to its last run:
+        # a row like them further down is something its script printed.
+        if not field or ran:
             continue
         key, value = field.group(1).strip().lower(), field.group(2).strip()
         if key == "name":
             current["name"] = value
         elif key == "schedule":
             current["schedule"] = value
+        elif key == "skills":
+            current["skills"] = [skill.strip() for skill in value.split(",")]
         elif key == "next run":
             current["next_run"] = _time_value(value)
         elif key == "overdue":
@@ -205,6 +286,7 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
             current["next_run"] = _time_value(value.split(None, 1)[0])
             current["hermes_overdue"] = True
         elif key == "last run":
+            ran = True
             parts = value.split(None, 1)
             current["last_run"] = _time_value(parts[0])
             status = parts[1].strip() if len(parts) > 1 else "ok"
@@ -218,8 +300,9 @@ def parse_cron_list(output: str, listed_at: float) -> list[dict]:
         if job["state"] in UNSCHEDULED_STATES:
             job["needs_attention"] = False
     # A failed script's output can hold a job listing of its own, which reads
-    # as jobs here. Of an id that is listed twice, nothing tells which row is
-    # the job: none of them can be acted on.
+    # as jobs here. Of an id that is listed twice, nothing here tells which
+    # row is the job: none of them can be acted on, unless Hermes's own store
+    # settles it (_own_rows).
     listed = Counter(job["id"] for job in jobs)
     for job in jobs:
         job["ambiguous"] = listed[job["id"]] > 1

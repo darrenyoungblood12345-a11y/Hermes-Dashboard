@@ -237,24 +237,35 @@ def _mirror_ids() -> set[str]:
 
 
 def check_agent_ids(settings: app_settings.Settings) -> list[dict]:
-    """A warning when a mirror has the local agent's id; nothing to say otherwise."""
-    if settings.agent.id not in _mirror_ids():
-        return []
-    return [check(
+    """A warning when a mirror has the local agent's id, and for each with one
+    of the Board's own; nothing to say otherwise."""
+    mirror_ids = _mirror_ids()
+    local = [check(
         "agents", WARN,
         f"The mirror {settings.agent.id} in {_agents_file()} has the local agent's id, so the pages leave it out.",
         f"Change agent.id in {app_settings.settings_path()} or the mirror's id.",
-    )]
+    )] if settings.agent.id in mirror_ids else []
+    reserved = [check(
+        "agents", WARN,
+        f'The mirror "{mirror_id}" in {_agents_file()} has one of the Board\'s own ids, so the pages leave it out.',
+        # First: a page that is open pulls a copy under the new id as soon as the file names it.
+        f"Give it another id. To keep its copy, rename {app_settings.data_dir() / 'agents' / mirror_id} to the new id "
+        "first, then change the id in the file.",
+    ) for mirror_id in sorted(mirror_ids & app_settings.RESERVED_AGENT_IDS)]
+    return local + reserved
 
 
-def _board_agent_ids() -> set[str]:
+def _board_agent_ids(timeout: float) -> set[str]:
     """Every agent id the cards still on the Board are for, claimed by or
-    linked to a chat of. None for a store that isn't there or has no cards."""
+    linked to a chat of. None for a store that isn't there or has no cards,
+    or that a writer holds for longer than *timeout* seconds."""
     path = app_settings.data_dir() / "dashboard.db"
     try:
         if not path.is_file():  # raises on Python 3.11 when the folder can't be searched
             return set()
-        conn = sqlite3.connect(_read_only_uri(path), uri=True, timeout=3)
+        # The dashboard's own store has no WAL: read-only makes no file beside it
+        # and, unlike immutable, never reads it in the middle of a write.
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout)
         try:
             rows = conn.execute(
                 "SELECT for_agent, claimed_by, session_agent FROM board_cards WHERE archived_at IS NULL"
@@ -266,10 +277,10 @@ def _board_agent_ids() -> set[str]:
     return {agent_id for row in rows for agent_id in row if agent_id and isinstance(agent_id, str)}
 
 
-def check_board_ids(settings: app_settings.Settings) -> list[dict]:
+def check_board_ids(settings: app_settings.Settings, timeout: float = 3) -> list[dict]:
     """A warning when Board cards name an agent nothing lists, as they do
     after agent.id was changed; nothing to say otherwise."""
-    unknown = sorted(_board_agent_ids() - {settings.agent.id} - _mirror_ids() - BOARD_FIXED_IDS)
+    unknown = sorted(_board_agent_ids(timeout) - {settings.agent.id} - _mirror_ids() - BOARD_FIXED_IDS)
     if not unknown:
         return []
     one = len(unknown) == 1

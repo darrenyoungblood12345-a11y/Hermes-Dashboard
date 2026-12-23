@@ -5,7 +5,7 @@ own listing: the one `hermes sessions browse` and the CLI's /resume show,
 which keeps compression chains to their newest segment, leaves out branch,
 delegate and hidden sessions and earlier reset segments, and labels
 gateway-owned chats by the surface that made them. Nothing here writes: the
-store is opened read_only=True, as Hermes's ACP catalog reads it.
+store is opened for reading only, as Hermes's ACP catalog reads it.
 
 Protocol: argv is (hermes-agent dir, state.db path). One "ready" line once
 Hermes is imported, then one JSON reply line per JSON request line on stdin:
@@ -31,7 +31,18 @@ def main() -> None:
     replies, sys.stdout = sys.stdout, sys.stderr
     sys.path.insert(0, hermes_dir)
     from hermes_cli.gateway_session_store import SurfaceLabelReader
-    from hermes_state import SessionDB
+
+    try:
+        # A reader never creates, migrates or repairs the store.
+        from persistence_assembly import open_persistence_reader as open_store
+    except ImportError:
+        # Hermes before its storage interface, whose listing read a SessionDB.
+        # After it, that listing refuses one: every list failed and was the
+        # dashboard's own.
+        from hermes_state import SessionDB
+
+        def open_store(path: Path) -> SessionDB:
+            return SessionDB(db_path=path, read_only=True)
 
     def reply(payload: dict) -> None:
         replies.write(json.dumps(payload, default=str) + "\n")
@@ -41,8 +52,8 @@ def main() -> None:
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            with SessionDB(db_path=db_path, read_only=True) as db:
-                rows = SurfaceLabelReader(db).list_sessions_rich(
+            with open_store(db_path) as store:
+                rows = SurfaceLabelReader(store).list_sessions_rich(
                     exclude_sources=EXCLUDED_SOURCES,
                     limit=int(request.get("limit") or 30),
                     order_by_last_active=True,

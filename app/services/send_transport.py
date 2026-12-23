@@ -15,9 +15,10 @@ neither ssh nor a shell on either machine reads them. The next host is tried onl
 itself failed (exit 255 or a signal, and nothing on stdout), never once a
 launcher answered: a run that started is never started again elsewhere. For
 a start, only when ssh failed before the remote command could run
-(_BEFORE_REMOTE): one that runs out of time, or that ssh lost after it
-connected, ends the attempts and raises SendUnknown, since it may have
-started; the same send asked again finds out from the launcher's record.
+(_BEFORE_REMOTE): one that runs out of time, that ssh lost after it
+connected, or whose launcher was killed there, ends the attempts and raises
+SendUnknown, since it may have started; the same send asked again finds out
+from the launcher's record.
 
 A probe (is the machine there, is the agent's CLI there and signed in) is
 kept for a while, and only one runs at a time per machine and command:
@@ -173,8 +174,8 @@ class _Outcome:
     """How a run of the launcher on a target's hosts went: the launcher's
     answer (None when there was none), the host it came from, and, without
     one, why (`unreachable`: ssh reached no host; `timed_out`: a start took
-    the whole deadline, so it may have started; `cut_off`: ssh stopped with
-    no answer after it may have run the launcher)."""
+    the whole deadline, so it may have started; `cut_off`: ssh stopped, or
+    the launcher was killed there, with no answer after it may have run)."""
     answer: dict | None
     host: str
     reason: str = ""
@@ -299,11 +300,13 @@ def _reached(target: SendTarget, encoded: str, mode: str, timeout: float) -> _Ou
         if mode == "start" and stderr == _timed_out(timeout):
             logger.warning("Send to %s on %s: %s", target.id, host, reason)
             return _Outcome(None, host, reason, timed_out=True)
-        if (code == 255 or code < 0) and mode == "start" and not _before_remote(stdout, stderr):
+        # 255 is ssh's own; from 128 on, the shell there says a signal ended the launcher, whatever it had started.
+        ssh_failed, killed_there = code == 255 or code < 0, 128 <= code < 255
+        if mode == "start" and (killed_there or ssh_failed and not _before_remote(stdout, stderr)):
             # ssh stopped after it may have run the launcher: another host could start the card twice.
             logger.warning("Send to %s on %s: ssh stopped before the launcher answered: %s", target.id, host, reason)
             return _Outcome(None, host, reason, cut_off=True)
-        if code == 255 or code < 0:
+        if ssh_failed:
             # ssh itself failed: the launcher never ran there.
             logger.warning("Send to %s: %s isn't reachable: %s", target.id, host, reason)
             continue

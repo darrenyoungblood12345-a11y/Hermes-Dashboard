@@ -487,9 +487,11 @@ def _writing():
 def _change(apply):
     """`apply(data)` made to the ledger as it is on disk, and saved: its
     answer. `apply` changes `data` in place and returns (answer, whether to
-    save). A writer that renamed a file in without the lock after the read
-    is caught before the rename: the change is made again on that file, so
-    neither side's row is lost."""
+    save). A file renamed in without the lock after the read is caught by
+    the check just before the save's own rename: the change is made again on
+    that file, so neither side's row is lost. One renamed in between that
+    check and the rename, an instant, is overwritten: only the lock rules
+    that out."""
     with _writing():
         for _ in range(_ATTEMPTS):
             seen = _file_key(ECONOMICS_FILE)
@@ -570,6 +572,17 @@ def _shown_places(data: dict) -> dict[str, tuple[str, int]]:
     return places
 
 
+def _keep_ids_below(data: dict, key: str, index: int, places: dict[str, tuple[str, int]]) -> None:
+    """Write the id each row below `index` is shown under into it, when it
+    has none: made from its place in the list, it would change as the row at
+    `index` goes, and a page that still shows the old one would miss the row,
+    or take another one like it for the one removed."""
+    for row_id, (listed, place) in places.items():
+        row = data[listed][place]
+        if listed == key and place > index and row.get("id") in (None, ""):
+            data[key][place] = {"id": row_id, **{name: value for name, value in row.items() if name != "id"}}
+
+
 def _check_shown(key: str, row, shown: dict | None) -> None:
     """Refuse (RowChanged) when the row isn't what the page showed: every
     field the tab shows of it is in `shown`, the form's copy, as it is now.
@@ -601,10 +614,12 @@ def _update(key: str, row_id: str, change, shown: dict | None = None) -> dict:
 
 def _remove(key: str, row_id: str, shown: dict | None = None) -> None:
     def apply(data: dict):
-        place = _shown_places(data).get(row_id)
+        places = _shown_places(data)
+        place = places.get(row_id)
         if place is None or place[0] != key:
             return None, False
         _check_shown(key, data[key][place[1]], shown)
+        _keep_ids_below(data, key, place[1], places)
         del data[key][place[1]]
         return None, True
 

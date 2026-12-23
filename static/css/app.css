@@ -271,6 +271,9 @@ a { color: var(--accent); text-decoration: none; }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* A card's status label is a word or two: squeezed beside a long title it read
+   "OFFLIN / E". The title wraps instead. */
+.mini-card > div > span.badge { flex: none; }
 
 .big-number {
   font-family: var(--font-mono);

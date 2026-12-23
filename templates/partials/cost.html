@@ -1,11 +1,12 @@
 {% from "components/macros.html" import progress_bar %}
 {# Hermes-tracked usage of one provider: what was spent, or "included" when
-   a subscription covered it (Hermes: no provider invoice), in the sessions
-   started in the period (cost.PERIOD_SESSIONS_LABEL). #}
+   a subscription covered it (Hermes: no provider invoice; "partly" when a
+   bill covers some of it), in the sessions started in the period
+   (cost.PERIOD_SESSIONS_LABEL). #}
 {% macro hermes_usage(plan) -%}
 {%- set all_included = plan.sessions and plan.included_sessions == plan.sessions and not plan.used_usd -%}
 {%- if all_included %}Included in subscription{% else %}${{ "%.2f" | format(plan.used_usd) }}{% endif %} · {{ "{:,}".format(plan.sessions) }} {{ plan.sessions | plural("session") }}{% if plan.started_label %} {{ plan.started_label }}{% endif %}
-{%- if plan.included_sessions and not all_included %} ({{ "{:,}".format(plan.included_sessions) }} included in subscription){% endif %}
+{%- if (plan.included_sessions or plan.partly_included) and not all_included %} ({{ "{:,}".format(plan.included_sessions) if plan.included_sessions else "partly" }} included in subscription){% endif %}
 {%- endmacro %}
 {# What usage Hermes recorded no cost for is worth at the model's own list
    price, with the rates it was priced at: a value, never a charge. #}

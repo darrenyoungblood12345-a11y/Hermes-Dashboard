@@ -18,6 +18,7 @@ copy is due, and the page shows the copy it has.
 """
 import errno
 import fcntl
+import io
 import json
 import logging
 import os
@@ -39,7 +40,8 @@ from app import cache
 from app.agent_context import Agent
 from app.agents import UnknownAgent, get_agent, mirror_agents
 from app.cli import state_schema
-from app.services import chat_files, disk_space, mirror_config
+from app.services import agent_collector, chat_files, disk_space, mirror_config
+from app.services.chat_redaction import redact_sensitive_text
 from app.services.sessions_stats import humanize_ago
 
 logger = logging.getLogger(__name__)
@@ -87,6 +89,10 @@ MEMBER_RULES = (
 )
 # Read into memory and written out again in this module's own words.
 IN_MEMORY = frozenset(("config.yaml", "env_keys.json", "manifest.json"))
+# What the other machine's `hermes` printed, a failed cron script's own output
+# in it: written once no secret known here is left in it (_redacted), also when
+# it is kept from an older copy (_redact_kept).
+PRINTED = frozenset(("cron_list.txt", "version.txt"))
 ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FINGERPRINT = re.compile(r"v\d+:[a-z0-9:]{1,120}")
 # What each part of the collection is in the copy: a file, or a folder.
@@ -184,6 +190,9 @@ def sync_status(agent: Agent) -> dict:
         "host": state.get("host"),
         "error": state.get("error"),
         "part_errors": part_errors,
+        # Those of them the copy has all the same: from an earlier one, as
+        # what was sent of a part that failed is never kept (_publish).
+        "parts_kept": [part for part in part_errors if (agent.home / PART_PATHS.get(part, part)).exists()],
     }
 
 
@@ -274,23 +283,31 @@ def _source(agent: Agent) -> str:
     return f"local:{agent.source_dir}" if agent.source_dir else f"ssh:{agent.remote_home}"
 
 
+def _came_from(agent: Agent, host: str, options: tuple[str, ...]) -> dict:
+    """Where a copy pulled over *host* came from, as sync.json keeps it."""
+    return {"source": _source(agent), "host": host, "host_options": list(options)}
+
+
 def _same_source(agent: Agent, state: dict) -> bool:
     """Whether the copy *state* describes came from where *agent* is now. Over
-    ssh the host it came over must still be one of the agent's: another
-    machine's Hermes home usually has the same path."""
+    ssh the host it came over must still be one of the agent's, with the same
+    options: another machine's Hermes home usually has the same path, and an
+    option (HostName, a port, a login) can be all that names the machine."""
     if state.get("source") != _source(agent):
         return False
-    return bool(agent.source_dir) or state.get("host") in [host for host, _ in agent.hosts]
+    # A sync.json from before the options were kept has none.
+    came_over = (state.get("host"), state.get("host_options") or [])
+    return bool(agent.source_dir) or came_over in [(host, list(options)) for host, options in agent.hosts]
 
 
-def _check_still_set_up(agent: Agent, host: str) -> None:
+def _check_still_set_up(agent: Agent, came_from: dict) -> None:
     """Refuse a pull whose agent was taken out of agents.json, or pointed at
     another machine, while it ran."""
     try:
         now = get_agent(agent.id)
     except UnknownAgent:
         now = None
-    if now is None or not _same_source(now, {"source": _source(agent), "host": host}):
+    if now is None or not _same_source(now, came_from):
         raise SyncError("this agent's entry in agents.json changed during the copy")
 
 
@@ -325,7 +342,9 @@ def ssh_command(agent: Agent, host: str, options: tuple[str, ...], args: list[st
 def _attempts(agent: Agent, args: list[str]) -> list[tuple[str, list[str], bool]]:
     """(name, command, collector on stdin) for each way to reach the agent."""
     if agent.source_dir:
-        return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args], False)]
+        # Its temporary copy is made on this machine, maybe on this disk.
+        reserve = ["--keep-free", str(MIN_FREE_BYTES + chat_files.promised_bytes())]
+        return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args, *reserve], False)]
     return [(host, ssh_command(agent, host, options, args), True) for host, options in agent.hosts]
 
 
@@ -336,7 +355,7 @@ def _pull(agent: Agent, state: dict, force: bool) -> dict:
             raise NoRoom(NO_ROOM)
     args = _collector_args(agent, state, force)
     errors = []
-    for name, command, on_stdin in _attempts(agent, args):
+    for number, (name, command, on_stdin) in enumerate(_attempts(agent, args)):
         incoming = root / "incoming"
         shutil.rmtree(incoming, ignore_errors=True)
         incoming.mkdir(mode=0o700)
@@ -347,7 +366,8 @@ def _pull(agent: Agent, state: dict, force: bool) -> dict:
         except SyncError as error:
             errors.append(f"{name}: {error}" if len(agent.hosts) > 1 else str(error))
             continue
-        return _publish(agent, state, incoming, manifest, texts, name)
+        options = () if agent.source_dir else agent.hosts[number][1]
+        return _publish(agent, state, incoming, manifest, texts, _came_from(agent, name, options))
     raise SyncError("; ".join(errors) or "no way to reach the agent is set up")
 
 
@@ -401,7 +421,8 @@ def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, 
         if code != 0 and not stopped:
             errors.seek(0)
             said = errors.read().decode("utf-8", errors="replace").strip().splitlines()
-            raise SyncError(said[-1][:ERROR_CHARS] if said else f"the collector exited with {code}")
+            why = redact_sensitive_text(said[-1])[:ERROR_CHARS] if said else f"the collector exited with {code}"
+            raise SyncError(why)
         if isinstance(received, Exception):
             raise SyncError(f"the archive was not usable: {received}") from received
     return received
@@ -435,10 +456,10 @@ def _extract(stream, incoming: Path) -> tuple[dict, dict[str, bytes]]:
             if total > MAX_TOTAL_BYTES:
                 raise ValueError("the archive is larger than allowed")
             source = archive.extractfile(member)
+            if name in PRINTED:
+                source, member = _redacted(source, member)
             if name in IN_MEMORY:
-                data = source.read(member.size + 1)
-                if len(data) != member.size:
-                    raise ValueError(f"{name!r} is cut short")
+                data = _read_whole(source, member)
                 if name == "manifest.json":
                     try:
                         manifest = json.loads(data)
@@ -457,6 +478,40 @@ def _extract(stream, incoming: Path) -> tuple[dict, dict[str, bytes]]:
     if sorted(listed) != sorted(name for name in names if name != "manifest.json"):
         raise ValueError("the archive doesn't match its manifest")
     return manifest, texts
+
+
+def _read_whole(source, member: tarfile.TarInfo) -> bytes:
+    data = source.read(member.size + 1)
+    if len(data) != member.size:
+        raise ValueError(f"{member.name!r} is cut short")
+    return data
+
+
+def _redacted(source, member: tarfile.TarInfo) -> tuple[io.BytesIO, tarfile.TarInfo]:
+    """A member the other machine's `hermes` printed, as it may be written:
+    the collector replaced the secrets it knows there, and the dashboard's
+    own redactor knows others."""
+    text = _read_whole(source, member).decode("utf-8", errors="replace")
+    data = agent_collector.scrub_printed(text, redact_sensitive_text).encode("utf-8")
+    redacted = tarfile.TarInfo(member.name)
+    redacted.size, redacted.mtime = len(data), member.mtime
+    return io.BytesIO(data), redacted
+
+
+def _redact_kept(path: Path) -> None:
+    """Redact a job list or version that the new copy keeps from the last one:
+    an older version may have written it with a secret in it. The last copy's
+    own file, which *path* is a link to, stays as it is for a request that is
+    reading it."""
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    redacted = agent_collector.scrub_printed(
+        text, lambda printed: redact_sensitive_text(agent_collector.scrub_text(printed)))
+    if redacted == text:
+        return
+    mtime = path.stat().st_mtime
+    path.unlink()
+    _write_private(path, redacted)
+    os.utime(path, (mtime, mtime))
 
 
 def _write_member(dest: Path, source, member: tarfile.TarInfo) -> None:
@@ -541,7 +596,8 @@ def _carry_over(previous: Path | None, incoming: Path, relative: str) -> bool:
     return True
 
 
-def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: dict[str, bytes], host: str) -> dict:
+def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: dict[str, bytes],
+             came_from: dict) -> dict:
     """Finish the copy in *incoming* (what was sent, plus what the last copy
     keeps for parts that were unchanged or failed) and make it the mirror."""
     root = _root(agent)
@@ -549,11 +605,13 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
     # Nothing of another machine's copy goes into this one's.
     last = state if _same_source(agent, state) else {}
     lender = previous if last else None
-    parts = {name: str(manifest["parts"].get(name) or "missing") for name in PART_PATHS}
+    # A part's error can quote what the other machine printed, or a line of
+    # its config.yaml: kept, and shown, less any secret in it.
+    parts = {name: redact_sensitive_text(manifest["parts"].get(name)) or "missing" for name in PART_PATHS}
     part_errors = {}
 
     def failed(part: str, why: str) -> None:
-        parts[part] = f"error: {why}"[:ERROR_CHARS]
+        parts[part] = f"error: {redact_sensitive_text(why)}"[:ERROR_CHARS]
 
     if parts["config.yaml"] == "ok":
         try:
@@ -581,6 +639,8 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
         # Whatever was sent for a part its sender doesn't call whole is not
         # kept: it was never checked (a database), or isn't all of it.
         carried = _carry_over(lender if status != "missing" else None, incoming, relative)
+        if carried and relative in PRINTED:
+            _redact_kept(incoming / relative)
         if status == "missing":
             continue
         if status != "unchanged":
@@ -590,7 +650,7 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
     if not (incoming / "state.db").is_file():
         raise SyncError(part_errors.get("state.db") or "the agent has no session database")
 
-    _check_still_set_up(agent, host)
+    _check_still_set_up(agent, came_from)
     # One past the copy in use as well as the last one recorded: with a
     # sync.json that was lost or is behind, the number recorded is the copy
     # being read, which must stay until the new one is in place.
@@ -632,8 +692,7 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
         # this was kept has the time the list was shown as of until now.
         "cron_listed_at": collected_at if parts["cron_list"] == "ok"
         else last.get("cron_listed_at", last.get("collected_at")),
-        "host": host,
-        "source": _source(agent),
+        **came_from,
         # Sent again next time when this copy's database isn't the one named.
         "db_fingerprint": "" if db_error else _fingerprint(manifest.get("db_fingerprint")),
         # Asked again next time when either command failed or couldn't run.

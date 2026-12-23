@@ -18,7 +18,7 @@ import re
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import Response
 
-from app import board_tokens, send_targets
+from app import agents, board_tokens, send_targets
 from app.deps import templates
 from app.routers import actions
 from app.routers.partials_board import operator_context, render_card_detail, render_card_gone
@@ -98,7 +98,7 @@ def _send_step(request: Request, card_id: int, notice: str = "", target_id: str 
         # An archived card is sent nowhere: its dialog, which has no Send.
         return render_card_detail(request, card_id)
     send = board.send_of(card_id)
-    if send is not None and send["state"] == "unknown":
+    if send is not None and not card_send.on_its_way(send):
         return _render_unknown(request, card, send, peer)
     listed = send_targets.targets(peer)
     rows = [_row(target) for target in listed]
@@ -112,7 +112,7 @@ def _send_step(request: Request, card_id: int, notice: str = "", target_id: str 
         "selected_name": next((row["name"] for row in rows if row["id"] == selected), ""),
         "send_key": card_send.new_send_key(),
         "revision": card["revision"],
-        # Where the card stands, as the form shows it: one that moved or was commented on meanwhile is refused.
+        # Where the card stands, as the form shows it: one that moved, changed hands or was commented on is refused.
         "seen": board.seen_state(card),
         # What each choice resolves to now: a send to one that changed meanwhile is refused.
         "offered": card_send.offered(listed),
@@ -130,9 +130,13 @@ def _operator_needed(request: Request) -> bool:
 
 
 def _render_unknown(request: Request, card: dict, send: dict, peer: str):
-    """The step while an earlier send of the card may have started: no new
-    send, but who it went to and when, and Check again (when this device can
-    ask that very agent) and It didn't start."""
+    """The step while an earlier send of the card may have started, or did
+    and the card couldn't be marked: no new send, but who it went to and
+    when, and Check again (when this device can ask that very agent) and It
+    didn't start. Hermes here isn't asked (`here`): Check again marks the
+    card sent, which couldn't be updated then (`taken`), or whose dashboard
+    stopped before Hermes answered."""
+    here = send["target_id"] == agents.local_agent().id
     return templates.TemplateResponse(request, "partials/board_card_send_unknown.html", {
         "card": card,
         "who": card_send.sent_to(send),
@@ -140,6 +144,8 @@ def _render_unknown(request: Request, card: dict, send: dict, peer: str):
         "detail": send["detail"],
         "send_key": send["send_key"],
         "why_not": card_send.why_not_checked(send, peer),
+        "here": here,
+        "taken": here and card_send.couldnt_be_updated(send),
         "operator_needed": _operator_needed(request),
     })
 
@@ -198,9 +204,7 @@ async def board_card_send_action(request: Request, card_id: int, target: str = F
     except card_send.SendRefused as error:
         # Said in the form's .form-error: the agent picked and the message stay.
         return actions._form_error(request, str(error))
-    if result.pending:
-        return _render_pending(request, card_id, result)
-    return _render_sent(request, card_id, result)
+    return _render_answer(request, card_id, result)
 
 
 @router.post("/actions/board/cards/{card_id}/send/check")
@@ -223,20 +227,22 @@ async def board_card_send_check(request: Request, card_id: int, send_key: str = 
         return _send_step(request, card_id, notice=str(error))
     except card_send.SendRefused as error:
         return actions._form_error(request, str(error))
-    return _render_sent(request, card_id, result)
+    return _render_answer(request, card_id, result)
 
 
 @router.post("/actions/board/cards/{card_id}/send/dismiss")
 def board_card_send_dismiss(request: Request, card_id: int, send_key: str = Form("")):
     """It didn't start: the user, having looked, says an earlier send that
     may have started didn't (board.drop_send), and the Send step opens
-    afresh. A send an answer ended meanwhile is left as it is, and the
-    card's dialog says where the card is."""
+    afresh. A send an answer ended meanwhile, or one still on its way, is
+    left as it is, and the card's dialog says where the card is."""
     refused = _refused(request, card_id)
     if refused is not None:
         return refused
     try:
-        dropped = board.drop_send(card_id, send_key)
+        send = board.send_of(card_id)
+        following = send is not None and card_send.on_its_way(send)
+        dropped = not following and board.drop_send(card_id, send_key)
     except board.CardNotFound:
         return render_card_gone(request)
     if not dropped:
@@ -245,9 +251,13 @@ def board_card_send_dismiss(request: Request, card_id: int, send_key: str = Form
     return board_card_send(request, card_id)
 
 
+def _render_answer(request: Request, card_id: int, result: card_send.SendResult):
+    return (_render_pending if result.pending else _render_sent)(request, card_id, result)
+
+
 def _render_pending(request: Request, card_id: int, result: card_send.SendResult):
-    """In place of the form, for a send to Hermes here whose chat hasn't
-    taken the card yet: it is still starting, nothing is marked, and the
+    """In place of the form, for a send to Hermes here that Hermes hasn't
+    said anything of yet: it is still starting, nothing is marked, and the
     Board shows what came of it (the card sent, or a note that it wasn't)
     once the chat says (card_send._follow_here). The columns don't change."""
     try:

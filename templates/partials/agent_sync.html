@@ -34,6 +34,8 @@
   {% if sync.synced_ago %}<div class="muted fine-print">Showing the last copy. While {{ agent.place }} is asleep or disconnected, it is tried again every few minutes.</div>{% endif %}
   {% endif %}
   {% for part, why in (sync.part_errors or {}).items() %}
-  <div class="muted fine-print">Kept from an earlier copy: {{ part }} ({{ why }})</div>
+  <div class="muted fine-print">
+    {%- if part in sync.parts_kept %}Kept from an earlier copy: {{ part }}{% if part == 'state.db' and sync.db_synced_ago %}, copied {{ sync.db_synced_ago }}{% endif %}
+    {%- else %}Not copied: {{ part }}{% endif %} ({{ why }})</div>
   {% endfor %}
 </div>

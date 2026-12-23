@@ -1673,8 +1673,9 @@
     }
 
     // The run was stopped (its Stop, /stop, a message that interrupted it,
-    // or Hermes): what streamed stays, with why it stopped (the server's
-    // stopped_turn_note), and Retry sends the message again.
+    // Hermes, or the dashboard): what streamed stays, with why it stopped (the
+    // server's stopped_turn_note), and Retry sends the message again, unless
+    // the note says it can't (a Board card, sent only from the Board).
     function stopRun(data) {
       var shouldStick = isNearChatBottom();
       finish();
@@ -1694,12 +1695,12 @@
       }
       setText(turn, "[data-output-state]", "stopped");
       endReasoning(turn, "stopped");
-      if (retry) retry.hidden = false;
+      if (retry) retry.hidden = data.retry === false;
       adoptSessionId(data.session_id);
       showsChatUpTo(data.session_id, data.seen_at);
       markChatSeen(data.session_id, data.seen_at);
       if (shouldStick) scrollBottom();
-      else showNewResponseIndicator(turn, retry || runPanel);
+      else showNewResponseIndicator(turn, retry && !retry.hidden ? retry : runPanel);
       notifySessionsUpdated();
     }
 
@@ -2001,6 +2002,17 @@
     return !!sentFrom.conversation && sentFrom.conversation === chatConversation();
   }
 
+  // The session each chat had last while it was on screen, by its number: a
+  // new chat's first run gives it one (markOpenSession).
+  var sessionOfChat = {};
+
+  // Whether the chat with this number is on screen again after its page was
+  // left. One that never got a session can't be opened again: any new chat
+  // stands in for it.
+  function isOpenAgain(chat) {
+    return (sessionOfChat[chat] || "") === chatSessionId();
+  }
+
   // An answer's HTML, parsed off the page.
   function parseAnswer(html) {
     var answer = document.createElement("template");
@@ -2118,6 +2130,11 @@
       path.indexOf("/partials/chat/session/") === 0;
   }
 
+  // The session a load of one asks for.
+  function sessionOfLoad(path) {
+    return decodeURIComponent(path.split("/").pop());
+  }
+
   function rememberSessionPick(detail) {
     if (!detail || !isSessionLoad(detail.target, detail.path)) return;
     sessionPick = { path: detail.path, chat: currentChat() };
@@ -2156,7 +2173,7 @@
     if (!isSessionLoad(detail.target, path) || !detail.xhr || detail.xhr.status !== 404) return false;
     detail.shouldSwap = false;
     detail.isError = false;
-    var sessionId = decodeURIComponent(path.split("/").pop());
+    var sessionId = sessionOfLoad(path);
     if (chatSessionId() !== sessionId) forgetOpenChat(sessionId);
     notifySessionsUpdated();
     return true;
@@ -2226,6 +2243,7 @@
   function markOpenSession() {
     markOpenRows();
     rememberOpenChat();
+    sessionOfChat[currentChat()] = chatSessionId();
   }
 
   function startNewChat() {
@@ -2245,12 +2263,15 @@
       delete sessionInput.dataset.seenAt;
     }
     clearProjectContext();
-    // So does a Daily Overview hand-off: only a send in the chat it was handed
-    // to may mark its suggestion done.
+    // Nor does it carry a Daily Overview hand-off's token. The prompt may still
+    // be in the box: /chat/send knows it by its text.
     var dailyAction = document.getElementById("chat-daily-action");
     if (dailyAction) dailyAction.value = "";
     hideNewResponseIndicator();
     markOpenSession();
+    // Files an /undo put back stay with the chat they are for
+    // (chat_files.js): with no swap here, only this says it was left.
+    if (window.HermesChatFiles && window.HermesChatFiles.render) window.HermesChatFiles.render();
   }
 
   // Hidden project context belongs to the chat it was opened for; it must not
@@ -2262,6 +2283,24 @@
     if (badge) badge.hidden = true;
     forgetProjectInUrl();
   }
+
+  // A session's load empties the project field and hides the badge out of
+  // band (chat_messages.html): they were for the chat it takes the place of.
+  // But the chat on screen loaded anew (after /undo or /retry, or a run that
+  // outlived the dashboard's view of it) is still the chat they are for: it
+  // keeps them, and with them ?project= (see htmx:afterSwap).
+  var PROJECT_PART_IDS = ["chat-project-context", "chat-project-badge"];
+  var sameChatLands = false;
+
+  document.body.addEventListener("htmx:beforeSwap", function (e) {
+    var detail = e.detail || {};
+    var path = detail.pathInfo && detail.pathInfo.requestPath;
+    sameChatLands = isSessionLoad(detail.target, path) && sessionOfLoad(path) === chatSessionId();
+  });
+
+  document.body.addEventListener("htmx:oobBeforeSwap", function (e) {
+    if (sameChatLands && PROJECT_PART_IDS.indexOf(e.target.id) >= 0) e.detail.shouldSwap = false;
+  });
 
   // /hermes?project=<slug> is what loads the context. Once the chat has
   // dropped it, drop the parameter too, or a reload brings the context back.
@@ -2317,9 +2356,7 @@
     var form = input.closest("form.chat-input");
     if (!BLANK_TEXT.test(draft) && form && form.classList.contains("htmx-request")) return;
     fillChatInput(input, starter.textContent.trim());
-    if (!BLANK_TEXT.test(draft) && !isStarterText(draft)) {
-      showUnsentNote("Draft", draft, draft, " — moved out of the box to make room.");
-    }
+    if (!BLANK_TEXT.test(draft) && !isStarterText(draft)) keepDraft(draft);
     input.focus();
   });
 
@@ -4384,6 +4421,8 @@
   // showed it. htmx hands this event's detail (the request config) to
   // htmx:beforeSwap and htmx:afterRequest as detail.requestConfig.
   var chatOfRequest = new WeakMap();
+  // The box's last send (hx-sync lets one go at a time).
+  var lastSend = null;
 
   document.body.addEventListener("htmx:configRequest", function (e) {
     var elt = e.detail && e.detail.elt;
@@ -4393,6 +4432,7 @@
     if (input) {
       sentFrom.text = input.value;
       nameSubmission(sentFrom, e.detail.parameters);
+      lastSend = sentFrom;
     }
     chatOfRequest.set(e.detail, sentFrom);
   });
@@ -4420,7 +4460,7 @@
   }
 
   function nameSubmission(sentFrom, parameters) {
-    var uploads = window.HermesChatFiles ? window.HermesChatFiles.uploads() : [];
+    var uploads = window.HermesChatFiles ? window.HermesChatFiles.uploads(sentFrom.text) : [];
     sentFrom.files = uploads.map(function (upload) { return upload.id; }).join(" ");
     var lost = !STOP_COMMAND.test(sentFrom.text) && lostSends.filter(function (send) {
       return Date.now() - send.lostAt < LOST_SEND_MS && send.text === sentFrom.text && send.files === sentFrom.files &&
@@ -4440,11 +4480,16 @@
     detail.xhr.addEventListener("loadend", function () { settleSubmission(detail); });
   });
 
+  // Whether the dashboard answered a send, taken or refused. With no answer
+  // (status 0), or a server error, it may have gone in all the same.
+  function isAnswered(xhr) {
+    return !!xhr && xhr.status > 0 && xhr.status < 500;
+  }
+
   function settleSubmission(detail) {
     var sentFrom = detail.requestConfig && chatOfRequest.get(detail.requestConfig);
     if (!sentFrom || !sentFrom.submission) return;
-    var status = detail.xhr ? detail.xhr.status : 0;
-    var answered = status > 0 && status < 500;
+    var answered = isAnswered(detail.xhr);
     lostSends = lostSends.filter(function (send) {
       var sameChat = send.chat === sentFrom.chat || (!!send.conversation && send.conversation === sentFrom.conversation);
       return send.submission !== sentFrom.submission && !(answered && sameChat);
@@ -4476,39 +4521,65 @@
     return document.getElementById("chat-unsent");
   }
 
-  // A message a send could not deliver whose text the box no longer holds
-  // for it (the chat it was meant for was left, or the box was changed while
-  // it was sending) is kept in a note under the box: the only copy left. The
+  // A message a send did not deliver, or may not have, whose text the box no
+  // longer holds for it (its chat was left, or the box was changed while it
+  // was sending) is kept in a note under the box: the only copy left. The
   // slash status and the next send leave it; it goes when it is put back in
   // the box or dismissed. Its text shows clamped (app.css); "Put it back"
   // puts all of it (shown: as the box showed it) back, and a draft the box
   // held then takes its place in a note of its own, so neither is lost.
-  function showUnsentNote(label, shown, text, reason) {
+  // Its files come and go with it (HermesChatFiles.setAside): *message* has
+  // the ids its send named, or none for a draft, whose files are those beside
+  // the box, and the number of the chat it is for. They show beside the box
+  // of that chat again once the note is gone with its page.
+  function showUnsentNote(label, message, reason) {
     var notes = unsentNotes();
     if (!notes) return;
+    var chatFiles = window.HermesChatFiles;
+    var files = chatFiles && chatFiles.setAside ? chatFiles.setAside(message.files, function () {
+      return unsentNotes() !== notes && isOpenAgain(message.chat);
+    }, message.filesStay) : null;
+    if (files && !message.filesStay) {
+      reason += (files.names.length === 1 ? " Its file goes" : " Its files go") + " back with it: " +
+        files.names.join(", ") + ".";
+    }
     var note = document.createElement("div");
     note.className = "chat-unsent-note";
     appendTextElement(note, "span", "chat-command-status-label", label);
-    appendTextElement(note, "code", "chat-unsent-text", shown);
+    appendTextElement(note, "code", "chat-unsent-text", message.shown);
     appendTextElement(note, "span", "chat-unsent-reason muted", reason);
     var putBack = appendTextElement(note, "button", "copy-btn chat-unsent-put-back", "Put it back in the box");
     putBack.type = "button";
     var dismiss = appendTextElement(note, "button", "copy-btn chat-unsent-dismiss", "✕");
     dismiss.type = "button";
-    dismiss.setAttribute("aria-label", "Dismiss this unsent message");
+    dismiss.setAttribute("aria-label", "Dismiss this message");
     putBack.addEventListener("click", function () {
       var input = chatInput();
       if (!input) return;
-      var draft = input.value;
-      fillChatInput(input, text);
-      if (!BLANK_TEXT.test(draft) && draft !== input.value) {
-        showUnsentNote("Draft", draft, draft, " — moved out of the box to make room.");
-      }
+      var draft = isOnItsWay(input.value) ? "" : input.value;
+      fillChatInput(input, message.text);
+      var isOther = !BLANK_TEXT.test(draft) && draft !== input.value;
+      // Files alone are a draft too, when this message has its own.
+      var makesRoom = isOther || (files && files.meetOthers());
+      // Files of its own that stayed beside the box don't go with the draft,
+      // unless the draft is this message reworded.
+      if (files && !(isOther && isReworded(message.text, draft))) files.hide();
+      if (makesRoom) keepDraft(draft);
+      if (files) files.putBack();
       dropUnsentNote(note);
     });
-    dismiss.addEventListener("click", function () { dropUnsentNote(note); });
+    dismiss.addEventListener("click", function () {
+      if (files) files.remove();
+      dropUnsentNote(note);
+    });
     notes.appendChild(note);
     notes.hidden = false;
+  }
+
+  // What the box held, its text and the files beside it, when another message
+  // takes its place there.
+  function keepDraft(draft) {
+    showUnsentNote("Draft", { shown: draft, text: draft, chat: currentChat() }, " — moved out of the box to make room.");
   }
 
   // Focus goes back to the box, not to <body> with the note's button.
@@ -4536,10 +4607,33 @@
     }
   });
 
+  // Whether *text*, in the box, is that of a send still on its way. It is no
+  // draft: the send keeps it itself if it fails (see below).
+  function isOnItsWay(text) {
+    var form = document.querySelector("form.chat-input");
+    return !!form && form.classList.contains("htmx-request") && !!lastSend && lastSend.text === text;
+  }
+
   // Whether the box still holds a send's text, as it showed it when sent.
   function sentTextInBox(sentFrom) {
     var input = chatInput();
     return !!input && input.value === sentFrom.text;
+  }
+
+  // Whether *now*, in the box, is the message *sent* reworded there: all of it
+  // still stands, with more around it, or more than half of it does, at the
+  // text's start and end. An edit in place leaves that; another message typed
+  // over it does not. Of files alone (no text), any text is another message.
+  function isReworded(sent, now) {
+    sent = sent.toLowerCase();
+    now = now.toLowerCase();
+    if (!BLANK_TEXT.test(sent) && now.indexOf(sent) >= 0) return true;
+    var room = Math.min(sent.length, now.length);
+    var start = 0;
+    while (start < room && sent[start] === now[start]) start += 1;
+    var end = 0;
+    while (end < room - start && sent[sent.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+    return (start + end) * 2 > sent.length;
   }
 
   // What lostSends is good for, as the user is told it.
@@ -4765,21 +4859,23 @@
     return xhr.status === 409 && (xhr.getResponseHeader("X-Retry-Rejected") || "busy") !== "busy";
   }
 
-  // A Retry turned down because the Daily Overview hand-off its run carried
-  // out ran elsewhere since (it is running again, or done) hands nothing
-  // back: a suggestion runs once, and its prompt sent again as a plain
-  // message would run it a second time. chat_send takes a refused hand-off's
-  // prompt out of the box (X-Chat-Clear-Text) for the same reason.
-  var HANDOFF_RETRY_REJECTIONS = ["handoff_running", "handoff_done"];
+  // A Retry turned down because its message was sent again since hands
+  // nothing back: sent from the box as well, it would run once more. That is
+  // one already retried ("retried": in another tab, or here, when the first
+  // Retry's answer got lost), or one whose Daily Overview hand-off is
+  // running again or done: a suggestion runs once, and its prompt would only
+  // be refused. chat_send takes a refused hand-off's prompt out of the box
+  // (X-Chat-Clear-Text) for the same reason.
+  var SENT_AGAIN_REJECTIONS = ["retried", "handoff_running", "handoff_done"];
 
   function retryHandsTextBack(xhr) {
-    return HANDOFF_RETRY_REJECTIONS.indexOf(xhr.getResponseHeader("X-Retry-Rejected")) < 0;
+    return SENT_AGAIN_REJECTIONS.indexOf(xhr.getResponseHeader("X-Retry-Rejected")) < 0;
   }
 
   // A retried turn's new attempt is below it: one retry per failed run. A
   // Retry turned down for good is not offered again (each click only added
-  // the same error): the message goes back in the box instead, unless it is
-  // a Daily Overview hand-off's prompt (see retryHandsTextBack).
+  // the same error): the message goes back in the box instead, unless it was
+  // sent again since (see retryHandsTextBack).
   document.body.addEventListener("htmx:afterRequest", function (e) {
     var detail = e.detail || {};
     var button = detail.elt;
@@ -4847,12 +4943,17 @@
   // its text, as its error says, in the chat it was meant for. Text sent from
   // a chat the user has since left does not stay either way: Enter would send
   // it into the chat on screen. That chat shows nothing of the failure (see
-  // keepOutOfChat). Nor does a refused Daily Overview hand-off's prompt
-  // (X-Chat-Clear-Text): its token is spent, and sent again as a plain
-  // message it would run the suggestion a second time.
+  // keepOutOfChat). Nor does the prompt of a Daily Overview hand-off refused
+  // because its suggestion runs or is done (X-Chat-Clear-Text): sent again,
+  // it would only be refused again.
   // A message that was not sent and is not in the box for it (its chat was
   // left, or the box was changed while it was sending) is kept in a note
-  // under the box, to put back (showUnsentNote).
+  // under the box, to put back (showUnsentNote). Its files wait there too:
+  // beside the box, the next message would take them along. Only in its own
+  // chat, with the same message reworded in the box (isReworded), or nothing
+  // yet, they stay beside it. The note calls a message "not sent" only when
+  // the dashboard said so: any other may have gone in, and sent again it can
+  // run twice (lostSends knows it for a while, and only in its own chat).
   // A send that went in also takes the page's ?prefill= out of the address
   // (ONE_SHOT_PARAMS): a reload or Back then comes back to this chat, not to
   // a new one with the prompt in the box again.
@@ -4877,10 +4978,17 @@
       setMenuOpen(input, commandMenu(), false);
     }
     if (spent || (inBox && !leftChat)) return;
-    // As it was sent, line breaks and all.
     var parameters = detail.requestConfig.parameters || {};
-    showUnsentNote("Not sent", sentFrom.text, parameters.text || sentFrom.text,
-      leftChat ? " — it was meant for the chat you left." : " — it is no longer in the box.");
+    var why = leftChat ? "it was meant for the chat you left." : "it is no longer in the box.";
+    var refused = isAnswered(detail.xhr);
+    showUnsentNote(refused ? "Not sent" : "Unsure", {
+      shown: sentFrom.text,
+      text: parameters.text || sentFrom.text,  // as it was sent, line breaks and all
+      files: parameters.attachment || [],
+      filesStay: !leftChat && !!input && (BLANK_TEXT.test(input.value) || isReworded(sentFrom.text, input.value)),
+      chat: sentFrom.chat
+    }, refused ? " — " + why :
+      " — it may not have been sent, and " + why + " Look in Past sessions first: it may have gone in.");
   });
 
 
@@ -5151,7 +5259,9 @@
   // /undo: Hermes names the message it took out ("Removed message: …"), and
   // the turn's done says which (fill): it goes back in the chat box to edit
   // and send again, as in Hermes's own apps, unless the box holds a draft or
-  // another chat is on screen by now. Its files go back beside the box.
+  // another chat is on screen by now. Its files go back beside the box, in
+  // this chat only (also once it is loaded anew, as it is right after this):
+  // they were never meant for another one.
   function fillRemovedMessage(data) {
     if (!data || typeof data.fill !== "string") return;
     var files = Array.isArray(data.files) ? data.files : [];
@@ -5159,7 +5269,10 @@
     if (!data.session_id || chatSessionId() !== data.session_id) return;
     var box = chatInput();
     if (!box || !BLANK_TEXT.test(box.value)) return;
-    if (files.length && window.HermesChatFiles) window.HermesChatFiles.restore(files);
+    if (files.length && window.HermesChatFiles) {
+      var undoneIn = chatAtSend();
+      window.HermesChatFiles.restore(files, function () { return sentFromChatOnScreen(undoneIn); });
+    }
     if (!data.fill) return;
     fillChatInput(box, data.fill);
     showPrefillPreview(box);

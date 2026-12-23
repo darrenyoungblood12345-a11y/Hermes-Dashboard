@@ -9,7 +9,10 @@
    dialog: a check that finds the send started, the Sent view; one that
    finds it never started, the Send step afresh, saying so. A check refused
    or still without an answer is said in the form's .form-error. Back loads
-   the card's dialog. #}
+   the card's dialog.
+   Hermes here isn't asked (`here`): Check again marks the card sent. Either
+   the card couldn't be updated then (`taken`), or the dashboard stopped
+   before Hermes answered, and the user looks for its chat first. #}
 <div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
      @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
   <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
@@ -21,11 +24,17 @@
     <form class="board-send-form" hx-post="/actions/board/cards/{{ card.id }}/send/check"
           hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="this:drop">
       <input type="hidden" name="send_key" value="{{ send_key }}">
-      <p class="board-sent-what" id="board-send-unknown">This card was sent to {{ who }} {{ ago }}, and it may have
-        started there: no answer said whether it did.</p>
-      {% if detail %}<p class="muted fine-print board-sent-what">The last answer: {{ detail }}</p>{% endif %}
+      <p class="board-sent-what" id="board-send-unknown">This card was sent to {{ who }} {{ ago }},
+        {%- if taken %} but the card couldn't be updated.
+        {%- else %} and it may have started there: no answer said whether it did.{% endif %}</p>
+      {% if detail and (taken or not here) %}
+      <p class="muted fine-print board-sent-what">The last answer: {{ detail }}</p>
+      {% endif %}
       <p class="muted fine-print board-sent-what">
         {%- if why_not %}{{ why_not }} Look there, and if it didn't start, say so to send the card again.
+        {%- elif taken %}Check again updates the card, and starts nothing.
+        {%- elif here %}Look for its chat under Past sessions on the Hermes tab. If it is there, Check again marks the
+          card sent, and starts nothing. If it isn't, press It didn't start: the card can then be sent again.
         {%- else %}Check again asks {{ who }} what that send did, and starts nothing. If it can't tell, look there,
           and if it didn't start, say so to send the card again.
         {%- endif -%}

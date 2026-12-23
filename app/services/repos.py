@@ -38,7 +38,9 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 # <repo>.json: read as an owner, those listed every drafted repo a second time.
 OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 TIMEOUT_S = 10
-MAX_PAGES = 10  # 1,000 repos
+# 10,000 repos: only a stop for a list that never ends. A list cut short has
+# Scan now say that every repo is scanned (repo_scan.py).
+MAX_PAGES = 100
 # The GitHub list is served as is for LIST_FRESH_S, then at once while it is
 # refreshed in the background, but never past LIST_MAX_AGE_S: nothing polls
 # the Repos page, and the first visit after a quiet spell showed the list of
@@ -400,6 +402,14 @@ def _listed_when(listed_at: float | None) -> dict | None:
     }
 
 
+def waits_for_scan(repo: dict) -> bool:
+    """Whether Hermes's next run scans a listed repo: a new or changed one, or
+    one whose scan file can't be read as a scan, which it writes anew. Never
+    an archived or empty repo, whatever its file."""
+    return (repo["status"] in ("not_scanned", "changed", "unreadable")
+            and bool(repo["head"]) and not repo["archived"])
+
+
 def list_repos() -> dict:
     """The Repos page: every repo with its scan and status, what went wrong
     when GitHub couldn't be asked (`error`, `token_missing`), when GitHub's
@@ -420,7 +430,7 @@ def list_repos() -> dict:
             "repos": len(repos),
             "major": sum(r["open_major"] for r in repos if not r["archived"]),
             "minor": sum(r["open_minor"] for r in repos if not r["archived"]),
-            "waiting": sum(r["status"] in ("not_scanned", "changed") for r in repos),
+            "waiting": sum(waits_for_scan(r) for r in repos),
         },
     }
 

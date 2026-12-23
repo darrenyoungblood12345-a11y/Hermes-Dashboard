@@ -1,6 +1,8 @@
 {# The hashrate chart of one pool source. Context: `chart`
    (hashrate_chart.build_chart), `chart_id` (unique on the page), `mining_url`
-   and `mining_target` (the card's own address and the section it swaps).
+   and `mining_target` (the card's own address and the section it swaps), and
+   the mining card's `card.no_chart`: what an empty chart says instead when
+   the pool's history couldn't be read, or not lately.
 
    It sits inside the mining card, so it has no card or heading of its own.
    The server draws all of it: with scripts off the chart is whole, and
@@ -36,7 +38,7 @@
     {%- endfor %}
   </div>
   {%- if chart.empty %}
-  <p class="muted econ-chart-empty">No hashrate in the last {{ {12: "12 hours", 24: "24 hours", 72: "3 days"}[chart.hours] }}.</p>
+  <p class="muted econ-chart-empty">{% if card is defined and card.no_chart %}{{ card.no_chart }}{% else %}No hashrate in the last {{ {12: "12 hours", 24: "24 hours", 72: "3 days"}[chart.hours] }}.{% endif %}</p>
   {%- else %}
   {#- One row per point for the script, oldest first: x, y, at, H/s, the
       device's H/s and y (null without a reading then), the time as the

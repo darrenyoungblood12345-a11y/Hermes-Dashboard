@@ -6,6 +6,7 @@ Linux), and that wait only worked on Linux. serve does it itself, on any
 system, by trying to bind: "address not available" is waited out, "address
 already in use" fails at once.
 """
+import contextlib
 import errno
 import ipaddress
 import socket
@@ -22,6 +23,14 @@ APP = "app.main:app"
 GRACEFUL_SHUTDOWN_S = 5
 RETRY_EVERY_S = 1.0
 LOOPBACK_NAMES = ("localhost",)
+
+
+def tell(text: str) -> None:
+    """Print a line on stderr, which is a service's log. One that can't be
+    written (the disk is full, nobody reads the pipe any more) is lost: what
+    serve has to say never stops it."""
+    with contextlib.suppress(OSError):
+        print(text, file=sys.stderr, flush=True)
 
 
 def is_loopback(host: str) -> bool:
@@ -45,6 +54,18 @@ def open_access_warning(host: str, settings: app_settings.Settings) -> str | Non
         f"(a private network such as Tailscale), set server.trusted_network: true in "
         f"{app_settings.settings_path()} to say so."
     )
+
+
+def old_agent_id_warning(settings: app_settings.Settings) -> str | None:
+    """What `doctor` says of Board cards under an agent id nothing lists, as
+    after agent.id was changed, or None."""
+    from app.cli import doctor  # here: it imports this module
+
+    try:
+        found = doctor.check_board_ids(settings, timeout=0)
+    except Exception:
+        return None  # only advice: nothing about it may stop the start
+    return f"Warning: {found[0]['message']} {found[0]['fix']}" if found else None
 
 
 def try_bind(host: str, port: int, socket_factory: Callable = socket.socket) -> OSError | None:
@@ -90,7 +111,7 @@ def not_available_message(host: str, waited: float) -> str:
 def wait_for_address(
     host: str, port: int, wait: float, *, socket_factory: Callable = socket.socket,
     sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-    say: Callable[[str], None] = lambda text: print(text, file=sys.stderr, flush=True),
+    say: Callable[[str], None] = tell,
 ) -> str | None:
     """Wait until (host, port) can be bound, up to *wait* seconds: None when
     it can, else what is wrong, in a sentence. A VPN address can appear after
@@ -133,13 +154,13 @@ def serve(host: str | None, port: int | None, wait: float, **waiting) -> int:
     # A setting app.settings could not use kept its default (a port that is no
     # port, say): say so here, since the dashboard starts all the same.
     for problem in settings.problems:
-        print(f"Settings: {problem}", file=sys.stderr, flush=True)
-    warning = open_access_warning(host, settings)
-    if warning:
-        print(warning, file=sys.stderr, flush=True)
+        tell(f"Settings: {problem}")
+    for warning in (old_agent_id_warning(settings), open_access_warning(host, settings)):
+        if warning:
+            tell(warning)
     problem = wait_for_address(host, port, wait, **waiting)
     if problem:
-        print(problem, file=sys.stderr, flush=True)
+        tell(problem)
         return 1
     run_uvicorn(host, port)
     return 0

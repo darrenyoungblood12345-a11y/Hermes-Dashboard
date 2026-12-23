@@ -49,15 +49,18 @@ def perform_cron_action(job_id: str, action: str) -> tuple[str, bool]:
     return message, ok
 
 
-def run_cron_job(job_id: str, on_exit: Callable[[str | None], None] | None = None) -> tuple[str, bool, bool | None]:
+def run_cron_job(
+    job_id: str, on_exit: Callable[[str | None, bool], None] | None = None,
+) -> tuple[str, bool, bool | None]:
     """perform_cron_action's "run" for a caller that follows the run (the
     Repos tab's "Scan now", services/repo_scan.py): its note, whether it went
     as asked, and whether the run is under way. True: the CLI was left
-    running it, and `on_exit` is called when that ends, with None or the
-    error (start_hermes), after the card's note tells a failure. None:
-    Hermes took it on itself (in the background, or for its scheduler's next
-    tick), so only state.db shows how it goes. False: it didn't start, or it
-    ran and is over."""
+    running it, and `on_exit(error, queued)` is called when that ends, after
+    the card's note tells a failure: with None or what went wrong, and
+    whether the run is still Hermes's to make (_late_run_end). None: Hermes
+    took it on itself (in the background, or for its scheduler's next tick),
+    so only state.db shows how it goes. False: it didn't start, or it ran and
+    is over."""
     return _perform_cron_action(job_id, "run", on_exit)
 
 
@@ -71,6 +74,22 @@ def _late_run_failure(name: str, error: str) -> tuple[str, bool]:
     if verdict.startswith("Ran now:"):
         return _cron_run_outcome(name, verdict)
     return f"Couldn't run '{name}': {output_tail(error, 200)}", False
+
+
+def _late_run_end(name: str, output: str) -> tuple[str | None, bool]:
+    """How a run that was left running ended, by the last line its CLI printed
+    as it exited without an error: what went wrong (None: nothing), and
+    whether Hermes has the run in its own hands, so that it is yet to end:
+    waiting for the scheduler's next tick, in the background, or begun by the
+    scheduler before this one could be (which the first says then). A last
+    line that is no verdict known here tells neither: the run is over."""
+    verdict = _cron_run_verdict(output)
+    message, ok = _cron_run_outcome(name, output)
+    if verdict.startswith("Ran now:"):
+        return (None if ok else message), False
+    if verdict.startswith("Already being fired"):
+        return message, True
+    return None, ok and bool(verdict)
 
 
 def _perform_cron_action(job_id: str, action: str, on_exit=None) -> tuple[str, bool, bool | None]:
@@ -91,15 +110,21 @@ def _perform_cron_action(job_id: str, action: str, on_exit=None) -> tuple[str, b
         return message, ok, under_way
     name = found.get("name") or job_id
     attempt = CronAttempt()
+    printed: list[str] = []  # by a run left running that ended without an error
 
     def run_ended(error: str | None) -> None:
         # From the reaper thread, once a run left running has ended.
+        queued = False
+        if error is not None:
+            message, ok = _late_run_failure(name, error)
+        else:
+            error, queued = _late_run_end(name, "".join(printed))
+            message, ok = error, False
         if error is not None:
             get_cron_jobs.cache_clear()
-            message, ok = _late_run_failure(name, error)
             record_cron_action(message, ok=ok, job_id=job_id, action="run", attempt=attempt, late_failure=True)
         if on_exit is not None:
-            on_exit(error)
+            on_exit(error, queued)
 
     try:
         if action == "run":
@@ -107,7 +132,8 @@ def _perform_cron_action(job_id: str, action: str, on_exit=None) -> tuple[str, b
             # scan, ~14 min): it runs on in the background, and the card's
             # Running and Last run show how it goes.
             try:
-                output = start_hermes("cron", "run", job_id, wait_s=CRON_RUN_FAIL_FAST_S, on_exit=run_ended)
+                output = start_hermes("cron", "run", job_id, wait_s=CRON_RUN_FAIL_FAST_S, on_exit=run_ended,
+                                      on_output=printed.append)
             except HermesCommandFailed as failed:
                 # A run that ran and failed exits 1 (hermes_cli/cron.py
                 # _job_action), and its verdict says so: "Ran now: failed.",

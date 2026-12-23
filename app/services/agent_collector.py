@@ -10,7 +10,8 @@ It writes a tar to stdout and nothing else there. It only reads the home; the
 one file it writes is a temporary copy of the wanted state.db tables in the
 temp folder, removed before it exits. Secrets stay behind: .env is read for
 its key names only, and config.yaml is cut down to the blocks the dashboard
-shows, with secret-named and secret-shaped values replaced.
+shows, with secret-named and secret-shaped values replaced, as they are in
+what `hermes` printed.
 """
 import argparse
 import io
@@ -27,7 +28,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-VERSION = 2
+# Part of both fingerprints. Raised when less is copied of the same home than
+# before, so that the next pull replaces every copy made until then.
+VERSION = 3
 
 # What the dashboard reads of state.db (app/db.py, services/sessions.py,
 # cost.py, tasks.py). Not the search index, and not the gateway's routing or
@@ -65,7 +68,8 @@ EXCLUDED_SKILL_DIRS = frozenset((
 ))
 MEMORY_FILES = ("MEMORY.md", "USER.md")
 # The largest state.db the dashboard takes (agent_sync.MAX_DB_BYTES), and what
-# stays free in the temp folder (RAM, on some machines) while it is copied.
+# stays free in the temp folder (RAM, on some machines) while it is copied:
+# more (--keep-free) when that is on the dashboard's own machine.
 MAX_DB_BYTES = 1024 ** 3
 MIN_FREE_BYTES = 256 * 1024 * 1024
 MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -82,7 +86,7 @@ _TOP_KEY = re.compile(r"^([A-Za-z_][\w-]*)\s*:")
 _KEY_LINE = re.compile(r"^(\s*(?:-\s+)?)([\"']?)([^\s\"':#][^\"':]*)\2\s*:(.*)$")
 _SECRET_KEY = re.compile(
     r"(?i)(?:^(?:env|headers|auth)$|(?:api[_-]?keys?|(?:^|[_-])keys?|tokens?|secrets?|passwords?|passwd|passphrase"
-    r"|authorization|credentials?|private[_-]?key|bearer|cookies?)$)"
+    r"|authorization|credentials?|(?:private|access|secret)[_-]?key|bearer|cookies?)$)"
 )
 # Values that say nothing of a secret, kept as they are: a flag, nothing at
 # all ("" is no credential), and a number under a key that counts tokens
@@ -95,16 +99,117 @@ _COUNT_KEY = re.compile(r"(?i)tokens$")
 _FLOW_KEY = re.compile(r"[{\[,]\s*([\"']?)([^\s\"':,{}\[\]][^\"':,{}\[\]]*)\1\s*:\s*")
 _FLOW_VALUE = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,{}\[\]\"']*")
 _SECRET_SHAPES = (
-    re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"),
+    # A private key to its END line, or as much of it as a cut left.
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[^-]*(?:-(?!----)[^-]*)*-----END [A-Z0-9 ]*PRIVATE KEY-----"
+               r"|(?:(?:\s|\\n)+[A-Za-z0-9+/=]{20,})*)"),
+    re.compile(r"\b(?:sk|pk|rk)(?:-|_(?:live|test)_)[A-Za-z0-9_-]{16,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(r"(?i)\bbearer[ \t]+[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(r"\bAIza[A-Za-z0-9_-]{30,}"),
+    # An AWS key's id, and its secret when that stands beside it: alone, it
+    # is forty characters like any others.
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b(?:[^\w\n]{1,5}[A-Za-z0-9/+]{40}(?![\w/+=]))?"),
+    # A Telegram bot's token, also in the middle of its API's URLs, and what
+    # makes a Slack or Discord webhook's URL the key to it.
+    re.compile(r"(?<![0-9])[0-9]{6,12}:[A-Za-z0-9_-]{30,}"),
+    re.compile(r"(?:(?<=//hooks\.slack\.com/)|(?<=/api/webhooks/))[^\s\"'<>]+"),
 )
 # Everything before the host: user:password, a token alone, a password
 # with an @ in it.
 _URL_USERINFO = re.compile(r"(://)[^/\s]*@")
+_URL_START = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]*://")
+# curl's `-u user:password`, in a command line or in a list of its arguments.
+_CURL = re.compile(r"\bcurl\b[^\n]*")
+_CURL_USER = re.compile(
+    r"((?<![\w-])(?:-[A-Za-z]*u|--user(?![\w-]))(?:[\"'],)?[ \t=]*)(?:\"[^\"\n]*\"?|'[^'\n]*'?|[^\s\"']+)+")
+# A label in text and what joins it to its value: DB_PASSWORD=x, "password": "x",
+# API key: x, --token x, ?token=x. Not a URL's host and port (http://token:8080).
+_LABEL = re.compile(
+    r"(?im)(?:(?P<param>[?&])|(?P<first>^[ \t]*(?:export |- )?)|(?<![\w.-])(?<!//))(?P<flag>-+)?"
+    r"(?P<name>(?:(?:api|access|private|secret) )?\w[\w.-]*)"
+    r"(?:(?:\\*[\"'`])?\]?[*_]{0,2}[ \t]*(?:[:!]?=+>?|:)[ \t]*(?:[*_]{1,2}[ \t]*)?"
+    r"|(?(flag)(?:[\"'],)?[ \t]+(?!-)|(?!)))"
+)
+# Secret-named in config.yaml and in a URL, but any word in text ("env: node:
+# No such file", "Duplicate key: id").
+_PLAIN_LABELS = frozenset(("key", "keys", "env", "headers", "auth"))
+# Keys that are no secret, by the names of columns and fields. An environment
+# variable is none of them: COSMOS_PRIMARY_KEY. The dashboard's own redactor
+# leaves these too, but it goes by the kinds of key that are secrets and doesn't
+# know OPENAI_KEY or SSH_KEY: here all others count as one.
+_DATA_KEY = re.compile(r"(?:^|\.)(?:sort|cache|primary|foreign|partition|public)[_-]keys?$")
+_HEADER_LABEL = re.compile(r"(?i)(?:authorization|cookies?)$")
+# A label's value: quoted or bracketed, whole; a parameter's, to the next one;
+# to the end of the line when the label starts it (what env prints, or a
+# config file) or is a header's; any other's, to the next space.
+_BRACKETED = r"[\[{(][^\[\]{}()\n]+[\]})]"
+_WHOLE_VALUE = re.compile(
+    r"(?m)[rbufRBUF]{0,2}(?:\\+([\"'])[^\n]*?(?:\\+\1|$)|\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?|`[^`\n]*`?)|"
+    + _BRACKETED)
+_PARAM_VALUE = re.compile(r"[^&#\s\"'`<>]+")
+_REST_OF_LINE = re.compile(r"[^\n]+")
+_HEADER_VALUE = re.compile(r"[^\n\"'`]+")
+_BARE_VALUE = re.compile(r"(?i)(?:(?:basic|bearer|digest|token)[ \t]+)?\S+")
+# Where the words below end. With more glued to one it can be a secret
+# ("missing9f8a", "not-so-secret"), unless what follows is the next thing in
+# JSON, in a URL, or in an escaped or coloured text.
+_ENDS_HERE = r"(?=[.,;:!*)\]}>]*(?:\s|$|,[\"'`]|[\"'`](?!\w)|&[\w.-]+=|\\[nrt\"']|\x1b\[))"
+# Words where a secret's value would be: that there is none ("unbound variable",
+# "(not set)"), why it was refused ("expired", "401 Unauthorized"), or only what
+# it is called ("OPENAI_API_KEY is required"). The dashboard's own redactor
+# keeps them too (chat_redaction): a key that is missing must never read as one
+# that is set.
+_ONE_WORD = (
+    r"(?:no|(?:(?:field|value|variable) )?(?:(?:is|has|bearer) )?(?:none|null|nil|n/a|undefined|notpresent|missing"
+    r"|absent|unset|empty|blank|required|expired|invalid"
+    r"|invalid_(?:grant|client|request|token|scope)|unauthorized|forbidden|revoked))"
+)
+_PHRASE = (
+    # A shell's, or a script's own: "parameter null or not set", "command not found".
+    r"(?:(?:unbound|readonly) variable|(?:(?:environment|env|variable|var|parameter|value|command|null|or) )*"
+    r"(?:(?:(?:is|was|has|does|did|may|could|must) )?not|(?:is|was|has|does|did|could)n't|can(?:not|'t)) "
+    r"(?:set|found|given|present|available|valid|a valid|exist|match|be|been|yet|[a-z]+ed)"
+    r"|not[_-](?:set|found|provided|configured|defined)|must (?:be|have|contain|start|match)|(?:needs to|should) be"
+    r"|(?:please|need to) (?:set|provide|export)|set \w+ in|expected (?:\w+ ){1,3}arguments?"
+    # Of a file that holds one, and of a server.
+    r"|(?:permission|access) denied|operation not permitted|authentication failed|session has expired"
+    r"|[45][0-9]{2} (?:(?:Client|Server|Internal Server) Error|Bad Request|Unauthorized|Forbidden|Not Found"
+    r"|Too Many Requests|Bad Gateway|Service Unavailable|Gateway Timeout)|(?<=: )[45][0-9]{2}(?=\W*$))"
+)
+# Its name: before such words, by itself, or in a list of arguments ("[--token
+# TOKEN | --key KEY]"). Another word after it may be the secret ("Authorization:
+# TOKEN 9f8a"), and after a "=" it is the value itself (JWT_SECRET=MY_SECRET).
+_NAME = r"(?<!=)(?-i:(?:[A-Z][A-Z0-9]*_)*(?:KEY|TOKEN|SECRET|PASS(?:WORD|PHRASE)?|CREDENTIAL|COOKIE)S?)"
+_SUBJECT = r"(?:" + _NAME + r"(?: env(?:ironment)?)?(?: var(?:iable)?)? )?"
+_NAME_ALONE = _NAME + r"(?![ \t]+(?!\s|$|[|\[(]|" + _NAME + r"\b))"
+_COLOUR = r"\x1b\[[0-9;]*m"
+NO_VALUE = re.compile(
+    # A colour or a mark (a cross, a dash) may stand before them, and brackets
+    # around them. One word has to fill those: "(None, 'x')" holds another.
+    r"(?im)(?:" + _COLOUR + r"|[^\w\s\"'`\[({<]{1,3}[ \t]|[^\x00-\x7f\w\s]{1,2}){0,3}"
+    r"(?:[\[({<]?(?:" + _SUBJECT + _PHRASE + "|" + _NAME_ALONE + ")|" + _SUBJECT + _ONE_WORD
+    + r"|[\[({<] ?" + _ONE_WORD + r" ?[\])}>])" + _ENDS_HERE
+    # So has what is quoted: "not set in stone" can be a passphrase.
+    + r"|(?P<quote>\\*[\"'`])(?:" + _PHRASE + "|" + _ONE_WORD + r")[.!]?(?P=quote)"
+    # Or the mark is all there is, or a header's variable was empty.
+    + "|(?:" + _COLOUR + r")*[^\w\s\"'`]{1,2}(?:" + _COLOUR + r")*[ \t\r]*$"
+    r"|bearer[ \t\r]*(?=[\"']?$|[\"'][\s,)\]}])"
+)
+# What else is no secret there: a flag, nothing, what was replaced already, or
+# a list or mapping with others in it (their own labels come next).
+_NO_SECRET = re.compile(
+    r"(?im)(?:true|false|yes|on|off)" + _ENDS_HERE
+    + r"|\"\"|''|\[set\]|[\[{(][\]})]|(?!" + _BRACKETED + r")[\[{(]+[ \t]*(?:[\"']|\w+[ \t]*[:=]|$)"
+)
+# A count, or one of a limit: 45,231/200,000.
+_COUNT = re.compile(r"[-~]?[0-9][0-9.,]*[KkMm]?(?:/[0-9][0-9.,]*[KkMm]?)?" + _ENDS_HERE, re.M)
+# A job's own lines in `hermes cron list`: its id and state, its name, schedule
+# and next run (services/tasks.py parse_cron_list).
+_JOB_LINE = re.compile(
+    r"(?m)^(?:[ \t]{0,4}[0-9a-f]{8,16}[ \t]+\[[\w-]+\][ \t]*| {4}(?:Name|Schedule|Next run|Overdue):.*)$")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 _OFF_VALUES = frozenset(("false", "no", "off", "0"))
 
@@ -129,18 +234,20 @@ def db_fingerprint(home):
     return "v%d:%s" % (VERSION, ":".join(parts))
 
 
-def _scrub_json(value):
+def _scrub_json(value, is_url=False):
     """A JSON value with secret-named members and secret-shaped strings
-    replaced (sessions.model_config carries the gateway's runtime settings)."""
+    replaced (sessions.model_config carries the gateway's runtime settings),
+    and a URL, by its key (base_url) or its start, as _scrubbed_url keeps one."""
     if isinstance(value, dict):
         return {
-            key: (SET if _SECRET_KEY.search(str(key)) and value[key] not in (None, "", [], {}) else _scrub_json(value[key]))
+            key: (SET if _SECRET_KEY.search(str(key)) and value[key] not in (None, "", [], {})
+                  else _scrub_json(value[key], str(key).lower().endswith("url")))
             for key in value
         }
     if isinstance(value, list):
-        return [_scrub_json(item) for item in value]
+        return [_scrub_json(item, is_url) for item in value]
     if isinstance(value, str):
-        return scrub_text(value)
+        return _scrubbed_url(value) if is_url or _URL_START.match(value) else scrub_text(value)
     return value
 
 
@@ -170,7 +277,7 @@ def _scrubbed_url(value):
             return ""
         if "@" in url.path.lstrip("/").split("/")[0]:
             return ""  # user:12/ss@host: a password with a "/" in it, read as a port and a path
-        return scrub_text(urlunsplit((url.scheme, url.netloc.rpartition("@")[2], url.path, "", "")))
+        return _scrub_shapes(urlunsplit((url.scheme, url.netloc.rpartition("@")[2], url.path, "", "")))
     except Exception:
         return ""
 
@@ -234,11 +341,11 @@ def _attach(con, source):
         return stamp
 
 
-def _copy_budget(folder):
+def _copy_budget(folder, keep_free=MIN_FREE_BYTES):
     """The bytes the copy made in *folder* may grow to. A third of the room
     there: rebuilding it (VACUUM) takes a second copy and a journal, each
     about its size."""
-    return max(0, min(MAX_DB_BYTES, (shutil.disk_usage(str(folder)).free - MIN_FREE_BYTES) // 3))
+    return max(0, min(MAX_DB_BYTES, (shutil.disk_usage(str(folder)).free - keep_free) // 3))
 
 
 def _is_full(error):
@@ -246,7 +353,7 @@ def _is_full(error):
     return "is full" in str(error)
 
 
-def snapshot_db(source, dest):
+def snapshot_db(source, dest, keep_free=MIN_FREE_BYTES):
     """Copy the wanted tables of the live state.db into a new database at
     *dest*, as one read transaction sees them. The source is opened read-only
     and never written; the copy has no write-ahead log of its own.
@@ -259,7 +366,7 @@ def snapshot_db(source, dest):
     A copy that would outgrow _copy_budget is given up on as it is written:
     the source's own size says little (its search index isn't copied)."""
     source = Path(source).resolve()
-    budget = _copy_budget(Path(dest).resolve().parent)
+    budget = _copy_budget(Path(dest).resolve().parent, keep_free)
     con = sqlite3.connect(Path(dest).resolve().as_uri(), uri=True, isolation_level=None, timeout=5)
     try:
         con.execute("PRAGMA main.secure_delete = ON")
@@ -341,13 +448,73 @@ def snapshot_db(source, dest):
         con.close()
 
 
-# --- config.yaml and .env ---------------------------------------------------
+# --- secrets in text --------------------------------------------------------
 
-def scrub_text(text):
+def _scrub_shapes(text):
+    """Text with what looks like a secret wherever it stands replaced."""
     for shape in _SECRET_SHAPES:
         text = shape.sub(SET, text)
     return _URL_USERINFO.sub(r"\1" + SET + "@", text)
 
+
+def _is_secret(name, text, start):
+    """Whether what stands at *start*, after the label *name* of a secret, can
+    be one: it isn't a flag, a word about one or a count of tokens."""
+    return not (NO_VALUE.match(text, start) or _NO_SECRET.match(text, start)
+                or (_COUNT_KEY.search(name) and _COUNT.match(text, start)))
+
+
+def _unquoted_value(label, in_url):
+    """What takes the value of a label, one that isn't quoted, to its end."""
+    if in_url:
+        return _PARAM_VALUE
+    if label.group("flag"):
+        return _BARE_VALUE
+    if label.group("first") is not None:
+        return _REST_OF_LINE
+    return _HEADER_VALUE if _HEADER_LABEL.search(label.group("name")) else _BARE_VALUE
+
+
+def _scrub_labelled(text):
+    """Text with the value after each label that names a secret replaced."""
+    done, pos = [], 0
+    for label in _LABEL.finditer(text):
+        name, start = label.group("name"), label.end()
+        if label.start() < pos or _DATA_KEY.search(name) or not _SECRET_KEY.search(name.replace(" ", "_")):
+            continue
+        in_url = label.group("param") and text[label.end("name"):start] == "="
+        if (name.lower() in _PLAIN_LABELS and not in_url) or not _is_secret(name, text, start):
+            continue
+        value = _WHOLE_VALUE.match(text, start) or _unquoted_value(label, in_url).match(text, start)
+        if value:
+            done.append(text[pos:start] + SET)
+            pos = value.end()
+    return "".join(done) + text[pos:]
+
+
+def scrub_text(text):
+    """What a program printed, or a setting says, less the secrets in it: the
+    ones known by their shape, what follows a label that names one, a URL's,
+    and curl's -u. It goes by pattern, so it can miss some."""
+    text = _scrub_labelled(_scrub_shapes(text))
+    return _CURL.sub(lambda line: _CURL_USER.sub(r"\1" + SET, line.group()), text)
+
+
+def scrub_printed(text, scrub):
+    """What `hermes cron list` (or `hermes --version`) printed, put through
+    *scrub*, but for each job's own lines: its name can read like a labelled
+    secret ("Rotate the API key: weekly"), so they lose only what has the shape
+    of one. Each stands by itself: nothing printed under one job can take the
+    next one's lines with it. The dashboard uses this too, with its own
+    redactor (agent_sync)."""
+    done, pos = [], 0
+    for line in _JOB_LINE.finditer(text):
+        done += [scrub(text[pos:line.start()]), _scrub_shapes(line.group())]
+        pos = line.end()
+    return "".join(done) + scrub(text[pos:])
+
+
+# --- config.yaml and .env ---------------------------------------------------
 
 def _says_nothing(key, value):
     """Whether a secret-named key's plain value is one to keep as it is."""
@@ -424,7 +591,7 @@ def scrub_config(text):
             in_item = found.group(1).strip() if found else stripped.startswith("- ")
             skip_deeper_than = indent + (2 if in_item else 0)
             continue
-        kept.append(scrub_text(scrubbed))
+        kept.append(_scrub_shapes(scrubbed))
     return "\n".join(kept) + "\n"
 
 
@@ -494,7 +661,7 @@ def _part(parts, name, collect):
         parts[name] = "error: %s" % (scrub_text(str(error))[:200] or type(error).__name__)
 
 
-def _collect_db(home, fingerprint, have, archive):
+def _collect_db(home, fingerprint, have, archive, keep_free):
     if not fingerprint:
         raise FileNotFoundError("state.db")
     if have and have == fingerprint:
@@ -504,7 +671,7 @@ def _collect_db(home, fingerprint, have, archive):
     handle, temp = tempfile.mkstemp(prefix="hermes-mirror-", suffix=".db")
     os.close(handle)
     try:
-        snapshot_db(home / "state.db", temp)
+        snapshot_db(home / "state.db", temp, keep_free)
         archive.add_file("state.db", temp)
     finally:
         for leftover in (temp, temp + "-journal"):
@@ -598,10 +765,15 @@ def _run_cli(hermes, home, *args):
     env = dict(os.environ)
     if home.resolve() != (Path.home() / ".hermes").resolve():
         env["HERMES_HOME"] = str(home)
-    result = subprocess.run(
-        [hermes] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL, timeout=CLI_TIMEOUT_S, env=env,
-    )
+    try:
+        result = subprocess.run(
+            [hermes] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, timeout=CLI_TIMEOUT_S, env=env,
+        )
+    except OSError as error:
+        # One was set, so its not being there is no missing part (_part): the
+        # dashboard then keeps the answer it had, and says why.
+        raise RuntimeError("could not run hermes: %s: %s" % (error.strerror or error, hermes))
     if result.returncode != 0:
         said = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
         tail = scrub_text(said)[-200:]  # in this order: a secret cut short no longer looks like one
@@ -614,8 +786,8 @@ def _collect_cli(home, hermes, name, archive, *args):
         raise FileNotFoundError("hermes")
     # What a cron script printed as it failed is in the list: shown on the
     # dashboard's card, less any secret it printed.
-    said = _run_cli(hermes, home, *args).decode("utf-8", errors="replace")
-    archive.add_bytes(name, scrub_text(said).encode("utf-8")[:MAX_TEXT_BYTES])
+    said = scrub_printed(_run_cli(hermes, home, *args).decode("utf-8", errors="replace"), scrub_text)
+    archive.add_bytes(name, said.encode("utf-8")[:MAX_TEXT_BYTES])
 
 
 def _collect_env_keys(home, archive):
@@ -623,7 +795,7 @@ def _collect_env_keys(home, archive):
     archive.add_bytes("env_keys.json", json.dumps(env_key_names(text)).encode("utf-8"))
 
 
-def collect(home, out, hermes="", have_db="", have_cli=""):
+def collect(home, out, hermes="", have_db="", have_cli="", keep_free=MIN_FREE_BYTES):
     """Write the archive for the Hermes home at *home* to *out*; the manifest
     goes last, so an archive that has one is whole."""
     home = Path(home)
@@ -632,7 +804,7 @@ def collect(home, out, hermes="", have_db="", have_cli=""):
     # As it was before the copy: a row written while the rest is collected
     # must show as a change to the next collection, not as already sent.
     fingerprint = db_fingerprint(home)
-    _part(parts, "state.db", lambda: _collect_db(home, fingerprint, have_db, archive))
+    _part(parts, "state.db", lambda: _collect_db(home, fingerprint, have_db, archive, keep_free))
     _part(parts, "config.yaml", lambda: _collect_config(home, archive))
     _part(parts, "memories", lambda: _collect_memories(home, archive))
     _part(parts, "skills", lambda: _collect_skills(home, archive))
@@ -663,13 +835,14 @@ def main(argv=None, out=None):
     parser.add_argument("--hermes", default="")
     parser.add_argument("--have-db", default="")
     parser.add_argument("--have-cli", default="")
+    parser.add_argument("--keep-free", type=int, default=MIN_FREE_BYTES)
     args = parser.parse_args(argv)
     home = Path(os.path.expanduser(args.home))
     if not home.is_dir():
         sys.stderr.write("No Hermes home at %s\n" % home)
         return 2
     hermes = os.path.expanduser(args.hermes) if args.hermes else ""
-    collect(home, out or sys.stdout.buffer, hermes, args.have_db, args.have_cli)
+    collect(home, out or sys.stdout.buffer, hermes, args.have_db, args.have_cli, args.keep_free)
     return 0
 
 

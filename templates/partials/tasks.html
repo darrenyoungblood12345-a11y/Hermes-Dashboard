@@ -77,7 +77,8 @@
         {% if job.read_only %}
         <span class="muted fine-print tasks-nowrap">view only</span>
         {% elif job.ambiguous %}
-        {# A failed script's output can hold an old job listing (parse_cron_list). #}
+        {# A failed script's output can hold an old job listing (parse_cron_list),
+           and Hermes's own job store didn't tell which row is the job (_own_rows). #}
         <span class="muted fine-print">id listed more than once, so it isn&#39;t clear which job this is: no actions</span>
         {% else %}
         <span class="btn-group">

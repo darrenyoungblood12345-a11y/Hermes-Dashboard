@@ -142,8 +142,8 @@ def _public(card: dict) -> dict:
 def _answer(work):
     """Run a board call, turning what it refuses into a status an agent can
     act on: 404 the card is gone, 409 it is someone else's or another
-    claim's (with the card as it stands), 400 the request says something the
-    board can't hold."""
+    claim's, or for a post may be the one it already made (with the card as it
+    stands), 400 the request says something the board can't hold."""
     try:
         return work()
     except board.CardNotFound as error:

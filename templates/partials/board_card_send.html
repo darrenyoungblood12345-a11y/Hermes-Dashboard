@@ -4,7 +4,7 @@
    (card_send.send_card), and the Sent view (board_card_sent.html) takes the
    form's place. A refused send (the agent can't be reached, say) is said in
    the form's .form-error, and the agent picked and the message typed stay.
-   One refused because the card was edited, moved or commented on meanwhile
+   One refused because the card was edited, moved, claimed or commented on meanwhile
    opens this step afresh, with the same agent and message (`notice`). Back loads the dialog again, at its send button; it
    waits for a send on its way, whose answer is never lost.
    The rows are the agents this device can send to (board_send._row): who is

@@ -18,8 +18,8 @@ from app.config import load_config_yaml
 
 logger = logging.getLogger(__name__)
 
-# The `hermes` program: dashboard.yaml's hermes.bin, else the one on PATH,
-# else ~/.local/bin/hermes (app.settings.hermes_bin).
+# The `hermes` program: dashboard.yaml's hermes.bin, else the one a service was
+# told of or the one on PATH, else ~/.local/bin/hermes (app.settings.hermes_bin).
 HERMES_BIN = settings.hermes_bin()
 
 # `hermes config set` rewrites the whole config.yaml (it reads the file, changes
@@ -175,6 +175,7 @@ def _end_session(process: subprocess.Popen) -> None:
 
 def start_hermes(
     *args: str, wait_s: float = 5, on_exit: Callable[[str | None], None] | None = None,
+    on_output: Callable[[str], None] | None = None,
 ) -> str | None:
     """Start the CLI for a command that runs as long as its work does, and
     leave it running: `hermes cron run` runs the job to completion (a repo
@@ -193,7 +194,8 @@ def start_hermes(
     Hermes skipped exits 0 at once and says why), without Hermes's
     pending-restart notices, None when it was left running; `on_exit` then
     gets how it ended, from the reaper thread: None, or the error run_hermes
-    would have raised."""
+    would have raised. Before a None, `on_output` gets what it printed: a
+    `cron run` that was cancelled, or that Hermes only queued, exits 0 too."""
     require_local("The Hermes CLI")
     command = f"hermes {' '.join(args)}"
     # A file, not a pipe: nothing reads a pipe once the request is answered,
@@ -214,8 +216,8 @@ def start_hermes(
         returncode = process.wait(timeout=wait_s)
     except subprocess.TimeoutExpired:
         threading.Thread(
-            target=_reap, args=(process, output, command, on_exit), name=f"hermes-reap:{process.pid}",
-            daemon=True,
+            target=_reap, args=(process, output, command, on_exit, on_output),
+            name=f"hermes-reap:{process.pid}", daemon=True,
         ).start()
         return None
     text = _read_output(output)
@@ -255,11 +257,14 @@ def output_tail(text: str, limit: int) -> str:
     return "… " + "\n".join(reversed(kept))
 
 
-def _reap(process: subprocess.Popen, output, command: str, on_exit: Callable[[str | None], None] | None) -> None:
+def _reap(
+    process: subprocess.Popen, output, command: str, on_exit: Callable[[str | None], None] | None,
+    on_output: Callable[[str], None] | None = None,
+) -> None:
     """Wait for a CLI start_hermes left running; log how it ended, since no
     request is waiting for it any more, and tell `on_exit`. A failure is told
     by the end of its output (output_tail), where a long-running command says
-    what went wrong."""
+    what went wrong; what one that didn't fail printed goes to `on_output`."""
     returncode = process.wait()
     error = _failure(command, returncode, "Its output couldn't be read.") if returncode != 0 else None
     try:
@@ -269,6 +274,8 @@ def _reap(process: subprocess.Popen, output, command: str, on_exit: Callable[[st
             logger.warning("%s", error)
         else:
             logger.info("%s finished", command)
+            if on_output is not None:
+                on_output(without_restart_notices(text))
     except Exception:
         logger.exception("%s ended (exit %s), but its output couldn't be read", command, returncode)
     finally:
