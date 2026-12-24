@@ -380,7 +380,8 @@ def create_card(*, create_key: str = "", form_key: str = "", **fields) -> dict:
     form, so no other post has it, whoever the form says the card is from
     (From can be changed between two tries). It is kept as the user's own.
     An earlier version kept it with the From picked in the form, and one
-    before that alone: such a card is the form's too."""
+    before that alone: such a card is the form's too, also when that From
+    is an agent nothing lists any more."""
     unknown = set(fields) - set(CARD_FIELDS)
     if unknown:
         raise ValueError(f"A card has no {sorted(unknown)[0]!r}.")
@@ -389,13 +390,14 @@ def create_card(*, create_key: str = "", form_key: str = "", **fields) -> dict:
     card["session_agent"] = (card["session_agent"] or card["from_agent"]) if card["session_id"] else ""
     key = _line(form_key or create_key, LINE_CHARS, "A create_key")
     own = f"{YOU if form_key else card['from_agent']}\n{key}"
-    kept = [own, key, *(f"{person['id']}\n{key}" for person in people() if form_key)]
+    # A form's key is looked up whoever it was kept with: that may be an agent nothing lists now.
+    kept = "substr(create_key, instr(create_key, char(10)) + 1)" if form_key else "create_key"
     now = time.time()
     with _writing() as conn:
         if key:
             posted = conn.execute(
                 "SELECT id, create_key, from_agent, revision FROM board_cards "
-                f"WHERE create_key IN ({', '.join('?' for _ in kept)}) ORDER BY create_key = ? DESC", (*kept, own),
+                f"WHERE create_key != '' AND {kept} IN (?, ?) ORDER BY create_key = ? DESC, id", (own, key, own),
             ).fetchone()
             if posted and (form_key or posted["create_key"] != key or posted["from_agent"] == card["from_agent"]):
                 return _require(conn, posted["id"])
@@ -1230,6 +1232,12 @@ def _sent_steps(card: dict, api: str, by: str, note: str) -> list[str]:
     return steps
 
 
+def prompt_opening(card_id: int) -> str:
+    """The first words of agent_prompt's text, which name the card: what a
+    chat it was given to is known by (card_send._in_history)."""
+    return f"Card {card_id} on the Hermes OS dashboard's Board"
+
+
 def _sent_lines(card: dict, api: str, by: str, note: str, done: str, following: str, said: list[str],
                 left_out: int) -> list[str]:
     """The prompt agent_prompt sends, a line each (a line may hold newlines):
@@ -1237,7 +1245,7 @@ def _sent_lines(card: dict, api: str, by: str, note: str, done: str, following: 
     # As the card stands once it is sent: for `by`, and a claimed card back in Open (mark_sent).
     status = "done" if card["status"] == "done" else "open"
     title, author = " ".join(card["title"].split()), person(card["from_agent"])["label"]
-    lines = [f'Card {card["id"]} on the Hermes OS dashboard\'s Board: "{title}" '
+    lines = [f'{prompt_opening(card["id"])}: "{title}" '
              f'(from {author}, for {person(by)["label"]}; {status}).']
     if note:
         lines += ["", "Message from the person who sent you this card:", note]

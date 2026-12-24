@@ -10,9 +10,12 @@
    finds it never started, the Send step afresh, saying so. A check refused
    or still without an answer is said in the form's .form-error. Back loads
    the card's dialog.
-   Hermes here isn't asked (`here`): Check again marks the card sent. Either
-   the card couldn't be updated then (`taken`), or the dashboard stopped
-   before Hermes answered, and the user looks for its chat first. #}
+   Hermes here isn't asked (`here`). Either the card couldn't be updated
+   then (`taken`), and Check again does that; or the dashboard, or the chat,
+   stopped before Hermes answered, and Check again looks for the card in Hermes's history of
+   that chat (`chat`, its link; none for a send an earlier version made). The
+   user can look there too, and say It started, which is confirmed, and which
+   marks the card sent on that word (board_send.board_card_send_confirm). #}
 <div x-data="modal(true, 'board-card-{{ card.id }}-open')" x-show="open" class="modal-backdrop"
      @click.self="close()" @keydown.escape="close()" @keydown.tab="trap($event)" x-cloak>
   <div class="modal board-dialog board-dialog-form" x-ref="dialog" role="dialog" aria-modal="true"
@@ -27,14 +30,19 @@
       <p class="board-sent-what" id="board-send-unknown">This card was sent to {{ who }} {{ ago }},
         {%- if taken %} but the card couldn't be updated.
         {%- else %} and it may have started there: no answer said whether it did.{% endif %}</p>
-      {% if detail and (taken or not here) %}
+      {% if detail %}
       <p class="muted fine-print board-sent-what">The last answer: {{ detail }}</p>
       {% endif %}
       <p class="muted fine-print board-sent-what">
-        {%- if why_not %}{{ why_not }} Look there, and if it didn't start, say so to send the card again.
-        {%- elif taken %}Check again updates the card, and starts nothing.
-        {%- elif here %}Look for its chat under Past sessions on the Hermes tab. If it is there, Check again marks the
-          card sent, and starts nothing. If it isn't, press It didn't start: the card can then be sent again.
+        {%- if taken and not why_not %}Check again updates the card, and starts nothing.
+        {%- elif here and not taken %}
+        {%- if why_not %}{{ why_not }} Look under Past sessions on the Hermes tab for a chat of this card that began
+          {{ ago }}.
+        {%- else %}Check again looks for the card in Hermes's history of that chat, and starts nothing. If it can't
+          tell, open the chat and look.
+        {%- endif %} If the card is there, press It started, which marks the card sent. If it isn't, press It didn't
+          start: the card can then be sent again.
+        {%- elif why_not %}{{ why_not }} Look there, and if it didn't start, say so to send the card again.
         {%- else %}Check again asks {{ who }} what that send did, and starts nothing. If it can't tell, look there,
           and if it didn't start, say so to send the card again.
         {%- endif -%}
@@ -48,7 +56,14 @@
         {% if not why_not %}
         <button class="btn btn-primary" type="submit" id="board-send-check" autofocus>Check again</button>
         {% endif %}
-        {# Its own target: inside the form it would inherit the form's. #}
+        {% if chat and not taken %}<a class="btn" id="board-send-chat" href="{{ chat }}" hx-boost="false">Open the chat</a>{% endif %}
+        {# These two with a target of their own: inside the form they would inherit the form's. #}
+        {% if here and not taken %}
+        <button class="btn" type="button" id="board-send-confirm"
+                hx-post="/actions/board/cards/{{ card.id }}/send/confirm"
+                hx-confirm="Say that {{ who }} started “{{ card.title }}”? The card is then marked sent, and nothing is started."
+                hx-target="closest .modal-backdrop" hx-swap="outerHTML" hx-sync="closest form:drop">It started</button>
+        {% endif %}
         <button class="btn btn-danger" type="button" id="board-send-dismiss"
                 hx-post="/actions/board/cards/{{ card.id }}/send/dismiss"
                 hx-confirm="Say that {{ who }} didn't start “{{ card.title }}”? The card can then be sent again, and if it did start, it runs twice."

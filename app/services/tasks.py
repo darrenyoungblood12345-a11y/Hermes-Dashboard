@@ -85,6 +85,8 @@ LOCAL_POLICY_PREFIX = "gateway.local_policy.v1:"
 # An open session older than this is an orphan (the gateway died mid-run and
 # never ended it), not a live run. Real runs take minutes.
 RUNNING_STALE_AFTER_S = 2 * 3600
+# The runs recent_cron_runs answers with, at most.
+RECENT_RUNS_MAX = 200
 # `hermes cron list` takes ~1.7 s on a small server and the card polls every 20 s:
 # serve the cached list at once, however long Home sat unused, and refresh it
 # in the background. Only once refreshes fail does a list older than
@@ -183,8 +185,8 @@ def _own_rows(jobs: list[dict]) -> list[dict]:
     tells them from the older listing a failed script's output can hold
     (parse_cron_list). A job's own row has the name its id has in the store;
     of several that have it, the one most like the job as it is now
-    (_likeness). The other rows are that output's, and so are those of ids
-    the store doesn't have.
+    (_likeness), with the skills the job has now (_own_skills). The other rows
+    are that output's, and so are those of ids the store doesn't have.
 
     What the store doesn't settle stays as it was, ambiguous: an id it has
     twice itself, or under another name; and every one when it can't be read
@@ -199,9 +201,22 @@ def _own_rows(jobs: list[dict]) -> list[dict]:
         named = [job for job in rows if name and job["name"] == name]
         if named:
             own = max(named, key=lambda job: _likeness(job, stored))
-            rows, settled = [{**own, "ambiguous": False}], True
+            skills = _own_skills(own, named, stored)
+            rows, settled = [{**own, "skills": skills, "ambiguous": False}], True
         kept += rows
     return kept if settled else jobs
+
+
+def _own_skills(own: dict, named: list[dict], stored: dict) -> list[str]:
+    """The skills of the job whose own row is taken to be `own`: what Hermes's
+    store has for it, since an old listing's row can be alike in all else and
+    have the skills of then (Scan now starts a job by its skills). From a
+    store that keeps none, only those that every row as like the job has."""
+    if "skills" in stored or "skill" in stored:
+        skills = stored.get("skills") or [stored.get("skill")]
+        return [skill for skill in skills if isinstance(skill, str)] if isinstance(skills, list) else []
+    alike = [job for job in named if _likeness(job, stored) == _likeness(own, stored)]
+    return [skill for skill in own["skills"] if all(skill in job["skills"] for job in alike)]
 
 
 def _likeness(job: dict, stored: dict) -> tuple:
@@ -685,40 +700,56 @@ def _active_at_sql(alias: str = "sessions") -> str:
     return f"(SELECT MAX(v) FROM ({' UNION ALL '.join(parts)}))"
 
 
-def recent_cron_runs(since: float) -> list[dict]:
-    """The cron runs started at or after `since`, newest first, the ended
-    ones too: each with its job's id ("" when it can't be told), when it
-    started and when it ended (None while its session is open). For a reader
-    that asks how a job's last run went (services/repo_scan_outcome.py): the
-    cron list only has when it ended. A missing state.db means no runs; one
-    that can't be read raises sqlite3.Error."""
+def _runs_of_sql(job_ids: list[str]) -> tuple[str, list[str]]:
+    """A WHERE condition for the cron sessions of these jobs, and its
+    parameters: by the session's id, or by the admission cron_run_job reads
+    (cron_run_sql). It may let one through that is another job's by that."""
+    tests = ["id GLOB ?"] * len(job_ids)
+    params = [f"cron_{job_id}_*" for job_id in job_ids]
+    if {"request_id", "principal_id", "target_session_id"} <= state_db_columns("session_admissions"):
+        requests = " OR ".join(["request_id GLOB ?"] * len(job_ids))
+        tests.append(f"id IN (SELECT target_session_id FROM session_admissions"
+                     f" WHERE principal_id = '{CRON_PRINCIPAL_ID}' AND ({requests}))")
+        params += [f"{CRON_REQUEST_PREFIX}{job_id}:*" for job_id in job_ids]
+    return f"({' OR '.join(tests)})", params
+
+
+def recent_cron_runs(since: float, job_ids: list[str]) -> list[dict]:
+    """The runs of these cron jobs started at or after `since`, newest first,
+    the ended ones too: each with its job's id, when it started and when it
+    ended (None while its session is open). For a reader that asks how a job's
+    last run went (services/repo_scan_outcome.py): the cron list only has when
+    it ended. Only these jobs' runs are asked for: of all jobs', the newest
+    RECENT_RUNS_MAX can be of the last few hours. A missing state.db means no
+    runs; one that can't be read raises sqlite3.Error."""
+    if not job_ids:
+        return []
     try:
+        of_jobs, params = _runs_of_sql(job_ids)
         rows = query_state_db(
             f"""
             SELECT id, started_at, ended_at, {cron_run_sql()} FROM sessions
-            WHERE source = 'cron' AND started_at >= ? AND NOT {delegated_session_sql()}
-            ORDER BY started_at DESC LIMIT 200
+            WHERE source = 'cron' AND started_at >= ? AND {of_jobs} AND NOT {delegated_session_sql()}
+            ORDER BY started_at DESC LIMIT {RECENT_RUNS_MAX}
             """,
-            (since,),
+            (since, *params),
         )
     except StateDbUnavailable:
         return []
     runs = []
     for row in rows:
         match = CRON_SESSION_ID_RE.match(row["id"])
-        runs.append({
-            "id": row["id"],
-            "job_id": match.group(1) if match else cron_run_job(row["cron_request_id"], row["cron_policy_job"]),
-            "started_at": row["started_at"],
-            "ended_at": row["ended_at"],
-        })
+        job_id = match.group(1) if match else cron_run_job(row["cron_request_id"], row["cron_policy_job"])
+        if job_id in job_ids:
+            runs.append({"id": row["id"], "job_id": job_id,
+                         "started_at": row["started_at"], "ended_at": row["ended_at"]})
     return runs
 
 
-def load_recent_cron_runs(since: float) -> tuple[list[dict], str | None]:
+def load_recent_cron_runs(since: float, job_ids: list[str]) -> tuple[list[dict], str | None]:
     """recent_cron_runs, or ([], message) when state.db can't be read."""
     try:
-        return recent_cron_runs(since), None
+        return recent_cron_runs(since, job_ids), None
     except sqlite3.Error as e:
         logger.warning("Couldn't read cron runs from state.db: %s: %s", type(e).__name__, e)
         return [], str(e)[:200]

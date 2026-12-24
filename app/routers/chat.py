@@ -56,9 +56,9 @@ from app.services import chat_files, chat_reads
 from app.services.autosend import is_handoff_text
 from app.services.chat_permissions import permission_broker
 from app.services.daily_actions import (
-    find_handoff,
     handoff_token,
     is_handoff_prompt,
+    is_stored_prompt,
     is_suggestion_done,
     mark_suggestion_done,
     resolve_handoff,
@@ -258,6 +258,11 @@ HANDOFF_CHANGED_ERROR = (
     "edited here, so it was not run. Home shows the one there now. Your text is still "
     "in the box: to send it as a message of your own, change its first line."
 )
+HANDOFF_UNNAMED_ERROR = (
+    "This is a Daily Overview suggestion, but the chat no longer says which day's, so "
+    "it was not run: press Do it on Home. Your text is still in the box: to send it as "
+    "a message of your own, change its first line."
+)
 
 
 def _chat_error(request: Request, message: str, status_code: int,
@@ -402,14 +407,17 @@ async def _send_message(
     if token_stands and not is_handoff_text(typed_text, handoff[2]):
         handoff, daily_action = None, ""
     if handoff is None and is_handoff_prompt(typed_text):
-        # A prompt without its token: the chat it was handed to was left ("+
-        # New chat" keeps the text in the box), or its day was written anew
-        # since. A plain message would run a done or replaced suggestion, so
-        # the text says which one it is; it runs once, like any other.
-        handoff = await asyncio.to_thread(find_handoff, typed_text)
-        if handoff is not None:
-            daily_action = handoff_token(*handoff)
-        elif not token_stands:
+        if daily_action:
+            # Its token names nothing any more: its day was written anew since
+            # the page opened. Another day's suggestion with the same words is
+            # not the one that was handed over, so it is not looked for.
+            return _chat_error(request, HANDOFF_CHANGED_ERROR, 409)
+        # A prompt without its token: the chat it was handed to was left for
+        # another. As a plain message it could run a done or replaced
+        # suggestion, and its words alone can't say which day's it is.
+        if await asyncio.to_thread(is_stored_prompt, typed_text):
+            return _chat_error(request, HANDOFF_UNNAMED_ERROR, 409)
+        if not token_stands:
             return _chat_error(request, HANDOFF_CHANGED_ERROR, 409)
     parsed_command = None
     command_result = None

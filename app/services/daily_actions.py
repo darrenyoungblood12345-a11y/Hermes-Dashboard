@@ -7,7 +7,8 @@ token naming the suggestion, and the suggestion is marked done only once the
 chat turn sent with that token completes, so a failed or never-sent hand-off
 can be run again. While that turn runs (or waits) the suggestion is in
 progress, and it is not handed off again. A prompt that comes without its
-token (its chat was left meanwhile) is known by its text (find_handoff).
+token (its chat was left meanwhile) is known by its text (is_stored_prompt)
+and not run: the text names no day.
 """
 import hashlib
 import json
@@ -135,25 +136,19 @@ def is_handoff_prompt(text: str) -> bool:
     return text.strip().split("\n", 1)[0].rstrip() == PROMPT_OPENING
 
 
-def find_handoff(text: str) -> tuple[str, int, dict] | None:
-    """(date, index, suggestion) of the stored suggestion whose hand-off
-    prompt *text* is, for a prompt that came without its token; None when
-    none has it (it was rewritten since, or the text was edited). Of the same
-    suggestion on several days it is the newest: done there, it must not run
-    again as an older day's."""
+def is_stored_prompt(text: str) -> bool:
+    """Whether *text* is the hand-off prompt of a suggestion some stored day
+    has now, for a prompt that came without its token. Not which one: each
+    day's is done and run apart from the others', and the text can't say."""
     from app.services.autosend import is_handoff_text
 
     conn = get_dashboard_db_reader()
     try:
-        rows = conn.execute("SELECT date, summary, suggestions_json FROM daily_overview ORDER BY date DESC").fetchall()
+        rows = conn.execute("SELECT summary, suggestions_json FROM daily_overview").fetchall()
     finally:
         conn.close()
-    return next((
-        (row["date"], index, suggestion)
-        for row in rows if not is_example_summary(row["summary"])
-        for index, suggestion in enumerate(parse_suggestions(row["suggestions_json"]))
-        if is_handoff_text(text, suggestion)
-    ), None)
+    return any(is_handoff_text(text, suggestion) for row in rows if not is_example_summary(row["summary"])
+               for suggestion in parse_suggestions(row["suggestions_json"]))
 
 
 def handoff_token(date: str, index: int, suggestion: dict) -> str:

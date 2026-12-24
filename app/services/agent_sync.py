@@ -161,18 +161,21 @@ def _write_state(agent: Agent, state: dict) -> None:
 def sync_status(agent: Agent) -> dict:
     """How current the mirror's copy is, for the pages:
     never (no copy yet), offline (the last pull failed: the copy shown is the
-    last one that worked), stale (older than STALE_AFTER_S), or synced."""
+    last one that worked), stale (older than STALE_AFTER_S, or not from where
+    the agent is now: its entry in agents.json was changed since), or synced."""
     state = read_state(agent)
     synced_at = state.get("synced_at")
     # The copy's database can be an older one than the rest of it. A
     # sync.json from before its time was kept has the copy's.
     db_synced_at = state.get("db_synced_at") or synced_at
     part_errors = state.get("part_errors") or {}
+    # A sync.json that doesn't say where its copy came from is taken for the agent's own.
+    from_elsewhere = bool(state.get("source")) and not _same_source(agent, state)
     if not synced_at:
         kind = "never"
     elif state.get("error"):
         kind = "offline"
-    elif time.time() - synced_at > STALE_AFTER_S:
+    elif from_elsewhere or time.time() - synced_at > STALE_AFTER_S:
         kind = "stale"
     else:
         kind = "synced"
@@ -339,11 +342,21 @@ def ssh_command(agent: Agent, host: str, options: tuple[str, ...], args: list[st
     ]
 
 
+def _same_disk(one: Path, other: Path) -> bool:
+    """Whether two folders share a disk's room. Told by its size, not by the
+    device number: two subvolumes of one btrfs disk have a number each."""
+    return shutil.disk_usage(one).total == shutil.disk_usage(other).total
+
+
 def _attempts(agent: Agent, args: list[str]) -> list[tuple[str, list[str], bool]]:
     """(name, command, collector on stdin) for each way to reach the agent."""
     if agent.source_dir:
-        # Its temporary copy is made on this machine, maybe on this disk.
-        reserve = ["--keep-free", str(MIN_FREE_BYTES + chat_files.promised_bytes())]
+        # Its temporary copy is made on this machine, in the same temp folder
+        # as this process's (tempfile). On another disk than the dashboard's
+        # it takes none of the room kept there, and keeps the collector's own.
+        reserve = []
+        if _same_disk(Path(tempfile.gettempdir()), _root(agent)):
+            reserve = ["--keep-free", str(MIN_FREE_BYTES + chat_files.promised_bytes())]
         return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args, *reserve], False)]
     return [(host, ssh_command(agent, host, options, args), True) for host, options in agent.hosts]
 

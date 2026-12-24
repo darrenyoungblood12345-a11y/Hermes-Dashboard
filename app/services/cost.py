@@ -6,6 +6,8 @@ Two sources, shown side by side because they measure different things:
 - OpenRouter API (/credits, /key) — authoritative account/key-level spend,
   including usage outside Hermes and before tracking began.
 """
+import contextlib
+import contextvars
 import ipaddress
 import json
 import logging
@@ -92,6 +94,9 @@ OPENROUTER_PERIOD_LABEL = {
 }
 
 logger = logging.getLogger(__name__)
+
+# What _local_usage has read for the answer being made (one_reading), by period.
+_answer_usage: contextvars.ContextVar[dict | None] = contextvars.ContextVar("cost_answer_usage", default=None)
 
 TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 COST_KEYS = ("estimated_cost_usd", "actual_cost_usd")
@@ -325,6 +330,28 @@ def _usage_by_route(period: str) -> tuple[list[dict], list[dict]]:
     return sessions, routes
 
 
+@contextlib.contextmanager
+def one_reading():
+    """What is asked for inside counts one reading of the local agent's
+    state.db: _usage_by_route's 10 s could run out between the provider cards
+    and the headline of one answer, which then counted different usage."""
+    token = _answer_usage.set({})
+    try:
+        yield
+    finally:
+        _answer_usage.reset(token)
+
+
+def _local_usage(period: str) -> tuple[list[dict], list[dict]]:
+    """The local agent's _usage_by_route, the same one all through one_reading."""
+    read = _answer_usage.get()
+    if read is None:
+        return _usage_by_route(period)
+    if period not in read:
+        read[period] = _usage_by_route(period)
+    return read[period]
+
+
 def _earlier_sessions_used(period: str) -> int | None:
     """How many sessions started before the period were used in it, so the
     card can say their usage isn't in its figures. None when the state.db
@@ -411,7 +438,7 @@ def _mirror_usage(agent: Agent, period: str) -> tuple[list[dict], list[dict]] | 
 def _readings(period: str) -> list[tuple[Agent, tuple[list[dict], list[dict]] | None]]:
     """Each agent with the period's sessions and routes in its state.db, the
     local agent first; None for a mirror without a copy to read."""
-    return [(agents.local_agent(), _usage_by_route(period)),
+    return [(agents.local_agent(), _local_usage(period)),
             *((agent, _mirror_usage(agent, period)) for agent in agents.mirror_agents())]
 
 
@@ -650,7 +677,7 @@ def get_plan_cards(period: str) -> list[dict]:
     # Without Hermes's state.db (a fresh profile) the provider cards, which
     # are its figures, are left out; the cards read from elsewhere still show.
     try:
-        _, routes = _usage_by_route(period)
+        _, routes = _local_usage(period)
         hermes_readable = True
     except StateDbUnavailable:
         routes, hermes_readable = [], False
@@ -967,13 +994,17 @@ UPLOAD_RETIRED_SECONDS = 31 * 86400
 
 
 def _uploading_projects(db: sqlite3.Connection) -> list[sqlite3.Row]:
-    """The projects that upload their threads' totals, with each one's latest
-    upload, the oldest first. A retired one (UPLOAD_RETIRED_SECONDS) is not
-    among them."""
+    """The projects that upload their threads' totals, with when each one's
+    latest upload came and whether only a part of it did, the oldest first. A
+    retired one (UPLOAD_RETIRED_SECONDS) is not among them."""
+    # A store from a receiver without the column has whole uploads only.
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(claude_cloud_uploads)")}
+    partial_at = "partial_at" if "partial_at" in columns else "NULL"
     rows = db.execute(
-        "SELECT project, uploaded_at, interval_s FROM claude_cloud_uploads ORDER BY uploaded_at"
+        f"SELECT project, MAX(uploaded_at, COALESCE({partial_at}, 0)) AS arrived_at, interval_s,"
+        f" {partial_at} IS NOT NULL AS in_part FROM claude_cloud_uploads ORDER BY arrived_at"
     ).fetchall()
-    return [row for row in rows if rows[-1]["uploaded_at"] - row["uploaded_at"] < UPLOAD_RETIRED_SECONDS]
+    return [row for row in rows if rows[-1]["arrived_at"] - row["arrived_at"] < UPLOAD_RETIRED_SECONDS]
 
 
 def _late_upload_note(late: list) -> str:
@@ -987,6 +1018,18 @@ def _late_upload_note(late: list) -> str:
                 " so its threads' usage since then is missing.")
     return (f"Usage uploads are late from {len(names)} projects: {', '.join(names)}."
             " Their threads' usage since then is missing.")
+
+
+def _partial_upload_note(partial: list) -> str:
+    """The card's words for the projects whose latest upload lacks a post, or ""."""
+    if not partial:
+        return ""
+    names = [f"{project or 'a project'} ({humanize_ago(arrived_at)})" for project, arrived_at in partial]
+    if len(names) == 1:
+        return (f"The latest usage upload from {names[0]} arrived only in part,"
+                " so some of its threads' usage is missing.")
+    return (f"The latest usage uploads from {len(names)} projects arrived only in part: {', '.join(names)}."
+            " Some of their threads' usage is missing.")
 
 
 def _awaited_upload_note(awaited: list) -> str:
@@ -1064,7 +1107,8 @@ def _claude_cloud_card(period: str) -> dict | None:
             # Not "down" yet, but what was sent since is already in doubt.
             silent = listening_at is None or end - listening_at > RECEIVER_OUTAGE_SECONDS
             failed_check = ""
-            if run and run["error"] and (listening_at is None or run["ran_at"] > listening_at):
+            # At the same time as the last good one: the receiver was stopped.
+            if run and run["error"] and (listening_at is None or run["ran_at"] >= listening_at):
                 failed_check = (f" Its last check, {humanize_ago(run['ran_at'])}, failed: "
                                 f"{run['error'].rstrip('.')}.")
             if listening_at is None:
@@ -1090,14 +1134,18 @@ def _claude_cloud_card(period: str) -> dict | None:
             uploads = []
             if "claude_cloud_uploads" in tables:
                 uploads = _uploading_projects(db)
-            late = [(project, uploaded_at) for project, uploaded_at, interval_s in uploads
-                    if end - uploaded_at > UPLOAD_LATE_INTERVALS * max(interval_s or 0, 60)]
-            # On time, but from before the period (22:00 for Day at 01:30): it
-            # holds none of it, as an import from before it (_external_agent_card).
-            awaited = [(project, uploaded_at) for project, uploaded_at, _ in uploads
-                       if uploaded_at < start and (project, uploaded_at) not in late]
-            lead = " ".join(filter(None, [down.strip(), gap, failed_check.strip(),
-                                          _late_upload_note(late), _awaited_upload_note(awaited)]))
+            late, partial, awaited = [], [], []
+            for project, arrived_at, interval_s, in_part in uploads:
+                if end - arrived_at > UPLOAD_LATE_INTERVALS * max(interval_s or 0, 60):
+                    late.append((project, arrived_at))
+                elif in_part:
+                    partial.append((project, arrived_at))
+                # On time, but from before the period (22:00 for Day at 01:30): it
+                # holds none of it, as an import from before it (_external_agent_card).
+                elif arrived_at < start:
+                    awaited.append((project, arrived_at))
+            lead = " ".join(filter(None, [down.strip(), gap, failed_check.strip(), _late_upload_note(late),
+                                          _partial_upload_note(partial), _awaited_upload_note(awaited)]))
             if not totals or not totals[0]:
                 card["note"] = " ".join(filter(None, [
                     lead, "No cloud usage received yet. A cloud session reports once its environment"
@@ -1117,7 +1165,7 @@ def _claude_cloud_card(period: str) -> dict | None:
             # for a while in the period, a period that shows nothing may only
             # lack what was sent meanwhile, or what a project's next upload
             # brings: unconfirmed, not "No activity".
-            card["coverage_complete"] = not (silent or failed_check or outages or late or awaited)
+            card["coverage_complete"] = not (silent or failed_check or outages or late or partial or awaited)
             card.update(dict(db.execute(PERIOD_USAGE_SQL, (CLAUDE_CLOUD_AGENT, start, end)).fetchone()))
             latest = db.execute("""
                 SELECT s.title, s.project_path FROM claude_cloud_sessions s

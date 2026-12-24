@@ -687,6 +687,8 @@ def deleted_dir() -> Path:
 
 STALE_DELETE = ("Not deleted: this project has changed since the page showed it (it's now “{name}”). "
                 "Reload to see it as it is, then try again.")
+UNSEEN_DELETE = ("Not deleted: this page is from before the dashboard was updated and doesn't say which project "
+                 "it showed. Reload it, then try again.")
 
 
 def delete_project(slug: str, expected: str | None = None, shown_at: float | None = None) -> None:
@@ -700,9 +702,9 @@ def delete_project(slug: str, expected: str | None = None, shown_at: float | Non
     whichever project had it by then. A name that differs refuses the delete
     (STALE_DELETE). `shown_at` is when the page read the project
     (get_project_detail): one deleted since then was made again, maybe under
-    the same name, and is refused too. A request without them (a page from
-    before these checks) still deletes: the file is kept, so nothing is lost
-    for good.
+    the same name, and is refused too. None checks nothing, for a caller
+    that shows no page. A page from before these checks sends neither: the
+    route passes an empty name (UNSEEN_DELETE) and a time before any delete.
 
     The file used to be unlinked, and nothing could bring it back. Moved
     within the folder (os.replace, so the file is either still a project or
@@ -723,7 +725,7 @@ def delete_project(slug: str, expected: str | None = None, shown_at: float | Non
         remade = shown_at is not None and any(
             record["slug"] == slug and record["ts"] > shown_at for record in deleted_projects())
         if remade or (expected is not None and name.strip() != expected.strip()):
-            raise ValueError(STALE_DELETE.format(name=name))
+            raise ValueError(UNSEEN_DELETE if expected == "" else STALE_DELETE.format(name=name))
         now = time.time()
         stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         kept_dir = deleted_dir()

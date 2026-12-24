@@ -1538,6 +1538,10 @@ async def _run_chat_turn_serialized(job: dict) -> None:
         # dashboard a useful category without disclosing the exception body;
         # the text and traceback go to the server log only.
         job["error"] = f"{type(e).__name__}: ACP bridge failed while processing this turn."
+        if isinstance(e, (BrokenPipeError, ConnectionResetError)):
+            # The write to Hermes failed (acp's sender; a Hermes that exits after it fails the turn with
+            # HermesExited): it never had the whole prompt, one line of JSON, so it runs nothing of it.
+            job["error_code"] = "not_sent"
         logger.exception(
             "Chat turn %s on session %s failed",
             job_id, job.get("session_id") or "(new chat)",
@@ -2220,7 +2224,7 @@ def _apply_failure(job: dict, failure: TurnFailure, session_id: str) -> None:
         job["command_refused"] = failure.code
         return
     job["error"] = failure.message
-    # What a card's send reads: whether Hermes ever got the prompt (card_send._never_delivered).
+    # What a card's send reads: whether Hermes ever got the prompt (card_send._never_delivered, _in_doubt).
     job["error_code"] = failure.code
     if failure.refuses_session:
         # Hermes won't continue the session from here: the same prompt there

@@ -10,7 +10,8 @@ Claude Code and Codex rows are those of the device whose browser asks.
 While an earlier send of the card may have started (its row is 'unknown'),
 the step offers no new send: it says where that send went and when, and
 offers Check again (card_send.check_send, which asks that agent and starts
-nothing) and It didn't start (board.drop_send).
+nothing) and It didn't start (board.drop_send), and, for Hermes here, It
+started (check_send, on the user's word).
 """
 import logging
 import re
@@ -134,18 +135,21 @@ def _render_unknown(request: Request, card: dict, send: dict, peer: str):
     and the card couldn't be marked: no new send, but who it went to and
     when, and Check again (when this device can ask that very agent) and It
     didn't start. Hermes here isn't asked (`here`): Check again marks the
-    card sent, which couldn't be updated then (`taken`), or whose dashboard
-    stopped before Hermes answered."""
+    card sent, which couldn't be updated then (`taken`), or, when the
+    dashboard or the chat stopped before Hermes answered, looks for the card in Hermes's
+    history of that chat (`chat`, its link). The user can say It started
+    then too."""
     here = send["target_id"] == agents.local_agent().id
     return templates.TemplateResponse(request, "partials/board_card_send_unknown.html", {
         "card": card,
         "who": card_send.sent_to(send),
         "ago": humanize_ago(send["created_at"]),
-        "detail": send["detail"],
+        "detail": card_send.why_unknown(send),
         "send_key": send["send_key"],
         "why_not": card_send.why_not_checked(send, peer),
         "here": here,
         "taken": here and card_send.couldnt_be_updated(send),
+        "chat": card_send.chat_link(send) if here else "",
         "operator_needed": _operator_needed(request),
     })
 
@@ -215,11 +219,23 @@ async def board_card_send_check(request: Request, card_id: int, send_key: str = 
     afresh, saying so, for a send the user makes. No answer yet: said in
     the form's .form-error. It marks or frees the card, so the operator's
     only, as Send is."""
+    return await _checked(request, card_id, send_key)
+
+
+@router.post("/actions/board/cards/{card_id}/send/confirm")
+async def board_card_send_confirm(request: Request, card_id: int, send_key: str = Form("")):
+    """It started: the user, having looked, says that a send to Hermes here
+    that may have started did (card_send.check_send's *confirmed*): the
+    card is marked sent, and says by whose word. The operator's only."""
+    return await _checked(request, card_id, send_key, confirmed=True)
+
+
+async def _checked(request: Request, card_id: int, send_key: str, confirmed: bool = False) -> Response:
     refused = _refused(request, card_id)
     if refused is not None:
         return refused
     try:
-        result = await card_send.check_send(card_id, send_key, send_targets.peer_of(request))
+        result = await card_send.check_send(card_id, send_key, send_targets.peer_of(request), confirmed=confirmed)
     except board.CardNotFound:
         return render_card_gone(request)
     except card_send.NeverStarted as error:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from app.deps import templates
 from app.errors import section_error_message
 from app.services import agent_sync
-from app.services.cost import get_cost_summary, get_plan_cards
+from app.services.cost import get_cost_summary, get_plan_cards, one_reading
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/partials")
@@ -28,12 +28,11 @@ def cost(request: Request, period: str = "day"):
         agent_sync.ensure_all_fresh()
         # First, and kept for the error branch: the Claude Cloud, Claude Pro
         # and Codex cards read dashboard.db, and show without Hermes's state.db.
-        # The summary comes right after them, to count the reading their
-        # provider cards were made from (get_plan_cards).
-        context["plans"] = get_plan_cards(period)
-        return templates.TemplateResponse(request, "partials/cost.html", {
-            **context, "summary": get_cost_summary(period),
-        })
+        # The summary counts the reading their provider cards were made from.
+        with one_reading():
+            context["plans"] = get_plan_cards(period)
+            summary = get_cost_summary(period)
+        return templates.TemplateResponse(request, "partials/cost.html", {**context, "summary": summary})
     except Exception as exc:
         # The card keeps its period buttons and its 45 s poll around the error,
         # so it comes back by itself once state.db can be read again. The shared

@@ -26,6 +26,7 @@ from app.cache import swr_cache
 from app.config import GITHUB_GRAPHQL_URL, HERMES_HOME, REPO_SCANS_DIR, listable_dir
 from app.markdown import render_memory_markdown
 from app.services.platforms import env_value
+from app.services.skills import skill_files
 
 ENV_PATH = HERMES_HOME / ".env"
 # The Hermes home as the page and the fix prompt write it.
@@ -60,7 +61,13 @@ LIST_ERROR_S = 60
 # header could be sent at all.
 TOKEN_RE = re.compile(r"[\x21-\x7e]+")
 SCAN_TIMES = "11:30 pm and 5 am"
-SCANS_PER_RUN = 5
+SCANS_PER_RUN = 2
+# A run took this many before 2026-12-24, and does while the scan's skill is
+# the one of then.
+OLD_SCANS_PER_RUN = 5
+# The skill that has the scan's procedure, and its step 2: "take at most 2."
+SCAN_SKILL = "repo-bug-scan"
+SCAN_LIMIT_RE = re.compile(r"\btake at most\W+(\d{1,2})\b", re.IGNORECASE)
 
 QUERY = """
 query($after: String) {
@@ -263,6 +270,8 @@ def load_scan(owner: str, name: str) -> dict | None:
         "scanned_commit": commit,
         "scanned_short": commit[:7],
         "scanned_at": _when(raw.get("scanned_at")),
+        # As Hermes wrote it, to compare with a run's times (repo_scan_outcome.py).
+        "scanned_at_written": _text(raw.get("scanned_at"), 40),
         "scan_kind": "full" if _text(raw.get("scan_kind")).lower() == "full" else "major-only",
         "summary": _text(raw.get("summary"), 500),
         "description_html": render_memory_markdown(_text(raw.get("description"))),
@@ -271,6 +280,42 @@ def load_scan(owner: str, name: str) -> dict | None:
         "minor": [b for b in open_bugs if b["severity"] == "minor"],
         "resolved": [b for b in bugs if b["status"] == "resolved"],
     }
+
+
+def scan_skill() -> tuple[str, float] | None:
+    """The scan's procedure as Hermes has it (its SKILL.md), and when that
+    file was last changed. None when it isn't among the skills here, or can't
+    be read."""
+    try:
+        path = next((path for path in skill_files() if path.parent.name == SCAN_SKILL), None)
+        return (path.read_text(encoding="utf-8", errors="replace"), path.stat().st_mtime) if path else None
+    except OSError:
+        return None
+
+
+def scan_limit(started_at: float) -> int | None:
+    """How many repos the scan that began at `started_at` was to take at most,
+    by the procedure it followed. None when nothing tells: there is no such
+    skill here, it names no number, or it was changed since."""
+    skill = scan_skill()
+    if skill is None or skill[1] > started_at:
+        return None
+    named = SCAN_LIMIT_RE.search(skill[0])
+    return int(named.group(1)) if named else None
+
+
+def scan_skill_works_elsewhere() -> bool:
+    """Whether the scan's procedure here still names the files of the default
+    home, ~/.hermes, while the dashboard reads another and both are there: set
+    up without the change REPO_SCAN.md asks for then, a scan goes by that
+    home's token and writes its scans there."""
+    default = Path.home() / ".hermes"
+    if not default.is_dir() or default.resolve() == HERMES_HOME.resolve():
+        return False
+    skill = scan_skill()
+    homes = "|".join(re.escape(str(home)) for home in ("~", "$HOME", "${HOME}", Path.home()))
+    return skill is not None and bool(
+        re.search(rf"(?:{homes})/\.hermes/(?:\.env|repo-scans|repo-cache)\b", skill[0]))
 
 
 def fix_prompt(repo: dict, bug: dict) -> str:

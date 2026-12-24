@@ -15,11 +15,13 @@ It goes by pattern, so it catches the shapes below and can miss others:
   parameters (`?key=…&access_token=…`);
 - `curl -u user:pw` and `sshpass -p pw`;
 - PEM private-key blocks;
-- `Bearer …`, and bare tokens of a well-known shape (_TOKENS).
+- `Bearer …`, also with its token on the next line, and bare tokens of a
+  well-known shape (_TOKENS).
 
 Words after a label that say it has no value, or why it was refused, stay
 ("DB_PASSWORD: unbound variable", "token: 401 Unauthorized"). The rule is
-agent_collector.NO_VALUE, so that a mirror's collector and this agree on it.
+agent_collector.NO_VALUE, so that a mirror's collector and this agree on it,
+as they do on what is a token on the line after "Bearer" (WRAPPED_BEARER).
 
 Every pattern is anchored (at the start of a run of name characters, at a
 literal) so that a long line is read once, not once per character.
@@ -30,7 +32,7 @@ import json
 import re
 from functools import lru_cache
 
-from app.services.agent_collector import NO_VALUE
+from app.services.agent_collector import NO_VALUE, WRAPPED_BEARER
 
 REDACTED = "[REDACTED]"
 
@@ -335,6 +337,7 @@ def redact_sensitive_text(value: object) -> str:
     text = _redact_command_passwords(text)
     text = _redact_labelled(text)
     text = _BEARER.sub(r"\1" + REDACTED, text)
+    text = WRAPPED_BEARER.sub(r"\1" + REDACTED, text)
     return _TOKENS.sub(_token, text)
 
 

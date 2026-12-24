@@ -69,7 +69,7 @@ EXCLUDED_SKILL_DIRS = frozenset((
 MEMORY_FILES = ("MEMORY.md", "USER.md")
 # The largest state.db the dashboard takes (agent_sync.MAX_DB_BYTES), and what
 # stays free in the temp folder (RAM, on some machines) while it is copied:
-# more (--keep-free) when that is on the dashboard's own machine.
+# more (--keep-free) when that is on the dashboard's own disk.
 MAX_DB_BYTES = 1024 ** 3
 MIN_FREE_BYTES = 256 * 1024 * 1024
 MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -116,6 +116,15 @@ _SECRET_SHAPES = (
     # makes a Slack or Discord webhook's URL the key to it.
     re.compile(r"(?<![0-9])[0-9]{6,12}:[A-Za-z0-9_-]{30,}"),
     re.compile(r"(?:(?<=//hooks\.slack\.com/)|(?<=/api/webhooks/))[^\s\"'<>]+"),
+)
+# A bearer token that was wrapped onto the line after its "Bearer". What stands
+# there can as well be a line of its own ("WWW-Authenticate: Bearer" ends one),
+# so only what is hardly anything else counts: a long word with a digit in it,
+# or a very long one, that is no path and no label. The dashboard's own
+# redactor goes by this too (chat_redaction).
+WRAPPED_BEARER = re.compile(
+    r"(?i)(\bbearer[ \t]*\r?\n[ \t]*)(?!(?:~|\.\.?)?/)(?=[0-9._~+/-]*[a-z])"
+    r"(?:(?=[a-z._~+/-]*[0-9])[a-z0-9._~+/-]{16,}|[a-z0-9._~+/-]{32,})=*(?![a-z0-9._~+/=:(@-])"
 )
 # Everything before the host: user:password, a token alone, a password
 # with an @ in it.
@@ -454,6 +463,7 @@ def _scrub_shapes(text):
     """Text with what looks like a secret wherever it stands replaced."""
     for shape in _SECRET_SHAPES:
         text = shape.sub(SET, text)
+    text = WRAPPED_BEARER.sub(r"\1" + SET, text)
     return _URL_USERINFO.sub(r"\1" + SET + "@", text)
 
 
