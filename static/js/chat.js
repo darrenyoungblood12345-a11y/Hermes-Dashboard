@@ -2007,10 +2007,10 @@
   var sessionOfChat = {};
 
   // Whether the chat with this number is on screen again after its page was
-  // left. One that never got a session can't be opened again: any new chat
-  // stands in for it.
+  // left. One that never got a session can't be opened again: a new chat is
+  // another one (its notes come along instead, see carryNotes).
   function isOpenAgain(chat) {
-    return (sessionOfChat[chat] || "") === chatSessionId();
+    return !!sessionOfChat[chat] && sessionOfChat[chat] === chatSessionId();
   }
 
   // An answer's HTML, parsed off the page.
@@ -2263,10 +2263,11 @@
       delete sessionInput.dataset.seenAt;
     }
     clearProjectContext();
-    // Nor does it carry a Daily Overview hand-off's token. The prompt may still
-    // be in the box: /chat/send knows it by its text.
+    // A Daily Overview hand-off's token stays for as long as the box holds a
+    // text, which may be its prompt: /chat/send takes it with that prompt only.
     var dailyAction = document.getElementById("chat-daily-action");
-    if (dailyAction) dailyAction.value = "";
+    var box = chatInput();
+    if (dailyAction && !(box && box.value.trim())) dailyAction.value = "";
     hideNewResponseIndicator();
     markOpenSession();
     // Files an /undo put back stay with the chat they are for
@@ -2326,13 +2327,15 @@
   // Deleting the project whose context the chat carries (from its row in
   // Projects (Full) on this page) drops the context too, or every later send
   // would still carry the deleted project. The delete answers 200 with the
-  // refreshed list, also when the project was already gone.
+  // refreshed list, also when the project was already gone. A refused one
+  // answers 200 too, but puts the project back in its dialog (HX-Retarget).
   document.body.addEventListener("htmx:afterRequest", function (e) {
     var detail = e.detail || {};
     var config = detail.requestConfig;
     var slug = new URLSearchParams(location.search).get("project");
     if (!slug || !detail.successful || !config || config.verb !== "post") return;
-    if (config.path === "/actions/projects/" + slug + "/delete") clearProjectContext();
+    if (config.path !== "/actions/projects/" + slug + "/delete") return;
+    if (!detail.xhr || !detail.xhr.getResponseHeader("HX-Retarget")) clearProjectContext();
   });
 
   window.startNewChat = startNewChat;
@@ -4531,7 +4534,7 @@
   // Its files come and go with it (HermesChatFiles.setAside): *message* has
   // the ids its send named, or none for a draft, whose files are those beside
   // the box, and the number of the chat it is for. They show beside the box
-  // of that chat again once the note is gone with its page.
+  // of that chat again once the note is gone with its page (see carryNotes).
   function showUnsentNote(label, message, reason) {
     var notes = unsentNotes();
     if (!notes) return;
@@ -4574,7 +4577,30 @@
     });
     notes.appendChild(note);
     notes.hidden = false;
+    keptNotes.push({ note: note, chat: message.chat });
   }
+
+  // The notes made here, each with the number of the chat it is for.
+  var keptNotes = [];
+
+  // Another Hermes page comes without the notes of the one that was left. No
+  // page can open a chat again that never got a session, so a note for one
+  // comes along, with its files: on their own, those showed in any new chat,
+  // and went with a message they were not meant for.
+  function carryNotes() {
+    var notes = unsentNotes();
+    if (!notes) return;
+    keptNotes = keptNotes.filter(function (kept) {
+      if (!kept.note.parentElement) return false;  // put back or dismissed
+      if (kept.note.parentElement === notes) return true;
+      if (sessionOfChat[kept.chat]) return false;
+      notes.appendChild(kept.note);
+      notes.hidden = false;
+      return true;
+    });
+  }
+
+  document.body.addEventListener("htmx:afterSwap", carryNotes);
 
   // What the box held, its text and the files beside it, when another message
   // takes its place there.

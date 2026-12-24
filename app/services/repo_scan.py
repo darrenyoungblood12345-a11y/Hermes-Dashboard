@@ -13,7 +13,8 @@ away instead of waiting for 11:30 pm or 5 am (deploy/REPO_SCAN.md).
 
 - A scan that is over without having said so doesn't count as running: its
   lock or its session left behind (_signs). The page says how the last scan
-  ended when that wasn't well (services/repo_scan_outcome.py), and the next
+  ended when that wasn't well (services/repo_scan_outcome.py), and what a
+  dead one left tells of it until a later scan has ended (_died_last). The next
   press releases the lock such a scan left, since Hermes's procedure would
   refuse to scan while it says "running". That file is the only thing here
   that writes into Hermes's scans.
@@ -24,6 +25,7 @@ still shows it.
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -34,11 +36,15 @@ from app.services import repo_scan_outcome, repos, tasks
 
 logger = logging.getLogger(__name__)
 
-# A scan job loads the skill REPO_SCAN.md's prompt has Hermes make (`hermes
-# cron list` prints a job's skills), or is named as that prompt names the two:
-# "Repo bug scan (11:30 pm)", "Repo bug scan (5 am)".
-SCAN_SKILL = "repo-bug-scan"
+# A scan job loads the skill REPO_SCAN.md's prompt has Hermes make
+# (repos.SCAN_SKILL: `hermes cron list` prints a job's skills), or is named as
+# that prompt names the two: "Repo bug scan (11:30 pm)", "Repo bug scan (5 am)".
+# What stands in the brackets says when it runs, and nothing else.
 SCAN_JOB_NAMES = ("repo bug scan", "repo-bug-scan")
+SCAN_JOB_NAME_RE = re.compile(
+    r"(?:repo bug scan|repo-bug-scan)"
+    r"(?: \((?:[\d:. ]|am|pm|at|every|daily|nightly|night|morning|noon|evening|midnight)+\))?",
+    re.IGNORECASE)
 LOCK_NAME = ".scan-lock.json"
 # The procedure's own rule: a lock older than this is a scan that died.
 LOCK_STALE_AFTER_S = 3 * 3600
@@ -91,37 +97,57 @@ def reset() -> None:
     global _started, _note, _seen_running, _failed_at, _ended
     with _state_lock:
         _started = _note = _seen_running = _failed_at = _ended = None
+    repo_scan_outcome.reset()
+
+
+def _loads_scan(job: dict) -> bool:
+    """Whether the cron list names the scan's skill for a job."""
+    return repos.SCAN_SKILL in job.get("skills", ())
+
+
+def _named_as_documented(job: dict) -> bool:
+    """Whether a job has the very name REPO_SCAN.md gives the scan jobs, alone
+    or with when it runs: "Repo bug scan (5 am)"."""
+    return bool(SCAN_JOB_NAME_RE.fullmatch((job.get("name") or "").strip()))
 
 
 def _named_as_scan(job: dict) -> bool:
-    """Whether a job (or a running task, by its job's name) is named as
-    REPO_SCAN.md names the scan jobs: "Repo bug scan (5 am)"."""
+    """Whether a job (or a running task, by its job's name) has that name with
+    anything in brackets after it: "Repo bug scan (my laptop)"."""
     name = (job.get("name") or "").strip().casefold()
     return any(name == known or name.startswith(f"{known} (") for known in SCAN_JOB_NAMES)
 
 
 def _scan_jobs(jobs: list[dict]) -> list[dict]:
-    """The scan jobs of `jobs`: those that load the scan's skill, whatever
-    their name. Only when none does, those named as scan jobs. Never one that
-    only mentions the scan: "Publish Repo bug scan summary" is another job."""
-    return ([job for job in jobs if SCAN_SKILL in job.get("skills", ())]
-            or [job for job in jobs if _named_as_scan(job)])
+    """The scan jobs of `jobs`, each told by itself, whatever else is listed:
+    one that loads the scan's skill, whatever its name, or that has the name
+    REPO_SCAN.md gives them. That one may load the skill by its prompt alone,
+    which the list doesn't show. When none is listed with the skill, also
+    those that are nearly named so: "Repo bug scan (weekdays 5 am)" is a scan
+    then, and "Repo bug scan (weekly summary mail)" may be another job where
+    the scans show their skill. Never one that only mentions the scan:
+    "Publish Repo bug scan summary" is another job. The runs of all of these
+    are scans, for whether one runs and for how the last one ended."""
+    named = _named_as_documented if any(_loads_scan(job) for job in jobs) else _named_as_scan
+    return [job for job in jobs if _loads_scan(job) or named(job)]
 
 
 def scan_job(jobs: list[dict]) -> dict | None:
     """The job a press starts: a scan job that is switched on before a paused
-    one, the first listed of those. One that is named as a scan job too goes
-    before one that only loads the skill, which may do more ("Weekly digest")."""
+    one, the first listed of those. One that has the documented name, or is
+    nearly named so, goes before one that only loads the skill, which may do
+    more ("Weekly digest")."""
     found = _scan_jobs([job for job in jobs if not job.get("read_only")])
-    found = [job for job in found if _named_as_scan(job)] or found
+    found = [job for job in found if _named_as_documented(job)] or [
+        job for job in found if _named_as_scan(job)] or found
     # One whose id is listed twice only when there is no other: _start refuses it.
     found = [job for job in found if not job.get("ambiguous")] or found
     return next((job for job in found if job.get("state") == "active"), found[0] if found else None)
 
 
-def _lock_started_at(now: float) -> float | None:
-    """When the scan Hermes's lock says is running started, None when it
-    says none is (or the lock is stale, unreadable or not there)."""
+def _lock_began() -> float | None:
+    """When the scan began that Hermes's lock says is running, however long
+    ago; None when it says none is (or it is unreadable or not there)."""
     path = repos.REPO_SCANS_DIR / LOCK_NAME
     try:
         lock = json.loads(path.read_text())
@@ -130,14 +156,20 @@ def _lock_started_at(now: float) -> float | None:
     if not isinstance(lock, dict) or lock.get("running") is not True:
         return None
     try:
-        started = datetime.fromisoformat(str(lock.get("started_at") or "").replace("Z", "+00:00")).timestamp()
+        return datetime.fromisoformat(str(lock.get("started_at") or "").replace("Z", "+00:00")).timestamp()
     except (ValueError, OverflowError, OSError):
         # No time to go by: the file's own.
         try:
-            started = path.stat().st_mtime
+            return path.stat().st_mtime
         except OSError:
             return None
-    if now - started >= LOCK_STALE_AFTER_S or started - now > LOCK_AHEAD_S:
+
+
+def _lock_started_at(now: float) -> float | None:
+    """When the scan Hermes's lock says is running started, None when it
+    says none is, or the lock is stale (_lock_began)."""
+    started = _lock_began()
+    if started is None or now - started >= LOCK_STALE_AFTER_S or started - now > LOCK_AHEAD_S:
         return None
     return min(started, now)
 
@@ -380,12 +412,42 @@ def _same_run(note: dict, outcome: dict) -> bool:
             and outcome["ended_at"] >= began - OWN_START_SLACK_S)
 
 
+def _scan_runs(scan_jobs: list[dict], now: float) -> tuple[list[dict], str | None]:
+    """The scan jobs' runs in state.db, from the last one on record on
+    however long ago that was, and why they can't be read (None: they are)."""
+    since = now - repo_scan_outcome.RUNS_SINCE_S
+    last = repo_scan_outcome.last_recorded_run(scan_jobs)
+    if last is not None:
+        since = min(since, last["ended_at"] - repo_scan_outcome.RUN_MAX_S)
+    return tasks.load_recent_cron_runs(since, [job["id"] for job in scan_jobs])
+
+
 def _list_is_behind(scan_jobs: list[dict], runs: list[dict] | None, now: float) -> bool:
     """Whether the cached cron list can't tell how the last scan ended: it is
     outdated, or from before Hermes had recorded the end of that scan."""
     run = repo_scan_outcome.unrecorded_run(scan_jobs, runs)
     return any(job.get("outdated") for job in scan_jobs) or (
         run is not None and scan_jobs[0].get("listed_at", now) < run["ended_at"] + repo_scan_outcome.RECORD_WAIT_S)
+
+
+def _died_last(died: float | None, runs: list[dict], now: float) -> float | None:
+    """When the scan began that left its session or its lock behind last,
+    None when none did. `died` is what _signs says, which looks no further
+    back than a scan may still run: a session open for longer than
+    tasks.RUNNING_STALE_AFTER_S and a lock older than LOCK_STALE_AFTER_S
+    keep nothing off any more, but go on telling that a scan never ended.
+    Until when is judge's to say: a scan that has ended on record since."""
+    starts = [run["started_at"] for run in runs
+              if run["ended_at"] is None and now - run["started_at"] >= tasks.RUNNING_STALE_AFTER_S]
+    lock = _lock_began()
+    if lock is not None and now - lock < LOCK_STALE_AFTER_S:
+        lock = None  # _signs has judged it
+    for sign in (died, lock):
+        # A scan takes its lock a moment after its session has opened: that
+        # says better when it began.
+        if sign is not None and not any(began <= sign <= began + START_GRACE_S for began in starts):
+            starts.append(sign)
+    return max(starts, default=None)
 
 
 def _outcome(now: float, died: float | None, fresh: bool) -> tuple[dict | None, dict | None]:
@@ -396,12 +458,16 @@ def _outcome(now: float, died: float | None, fresh: bool) -> tuple[dict | None, 
     left unsaid."""
     try:
         jobs, error = tasks.load_cron_jobs()
-        runs, runs_error = tasks.load_recent_cron_runs(now - repo_scan_outcome.RUNS_SINCE_S)
-        if fresh or (not error and _list_is_behind(_scan_jobs(jobs), runs, now)):
-            jobs, error = tasks.load_current_cron_jobs()
         scan_jobs = _scan_jobs(jobs)
+        runs, runs_error = _scan_runs(scan_jobs, now)
+        if fresh or (not error and _list_is_behind(scan_jobs, runs, now)):
+            jobs, error = tasks.load_current_cron_jobs()
+            scan_jobs = _scan_jobs(jobs)
+            runs, runs_error = _scan_runs(scan_jobs, now)
         if not scan_jobs and died is None:
             return None, None
+        if scan_jobs:
+            died = _died_last(died, runs, now)
         listing = repos.list_repos()
         run = repo_scan_outcome.unrecorded_run(scan_jobs, runs) or repo_scan_outcome.last_recorded_run(scan_jobs)
         if run is not None and listing["listed_at"] is not None and listing["listed_at"] < run["ended_at"]:
@@ -412,9 +478,13 @@ def _outcome(now: float, died: float | None, fresh: bool) -> tuple[dict | None, 
         outcome = repo_scan_outcome.judge(now, scan_jobs, None if runs_error else runs, listing, died)
         if outcome is None or outcome["kind"] in ("finished", "ending"):
             return outcome, None
+        if (outcome["kind"] == "died" and died is not None and now - died >= LOCK_STALE_AFTER_S
+                and listing["listed_at"] is not None and not listing["counts"]["waiting"]):
+            return outcome, None  # an old lock nothing released, and nothing left to scan
         names, more = repo_scan_outcome.waiting(listing)
         return outcome, {
-            "message": repo_scan_outcome.message(outcome, now), "kind": "warn",
+            "message": repo_scan_outcome.message(outcome, now),
+            "kind": "info" if outcome["kind"] == "unsure" else "warn",
             "waiting": names, "more": more, "next_scan": repo_scan_outcome.next_scan(scan_jobs, now),
         }
     except Exception:  # noqa: BLE001 (see the docstring)
@@ -434,8 +504,8 @@ def _end_queued_start(now: float) -> None:
         _started = None
     if started["shown"] or started["cli_running"]:
         return
-    runs, _error = tasks.load_recent_cron_runs(started["at"] - OWN_START_SLACK_S)
-    if any(run["job_id"] == started["job_id"] for run in runs) or _lock_released_since(started["at"]):
+    runs, _error = tasks.load_recent_cron_runs(started["at"] - OWN_START_SLACK_S, [started["job_id"]])
+    if runs or _lock_released_since(started["at"]):
         with _state_lock:
             _seen_running = now
     elif now - started["grace_from"] <= START_GRACE_S + SEEN_RUNNING_S:
@@ -539,15 +609,30 @@ def start_scan(run) -> dict:
         _start_lock.release()
 
 
-def _release_dead_lock(now: float) -> str | None:
+def _lock_as_it_is() -> tuple | None:
+    """Hermes's lock as the file is right now, to tell later whether it is
+    still the same one: any scan that takes it writes it anew. None when
+    there is none, or it can't be read."""
+    path = repos.REPO_SCANS_DIR / LOCK_NAME
+    try:
+        stat = path.stat()
+        return stat.st_ino, stat.st_mtime_ns, path.read_bytes()
+    except OSError:
+        return None
+
+
+def _release_dead_lock(judged: tuple | None, now: float) -> tuple[str | None, bool]:
     """Write Hermes's lock as released when it still says a scan is running:
     the caller found that none is, so the scan that wrote it is over
     (_signs). Hermes's procedure obeys the lock for LOCK_STALE_AFTER_S, and a
-    scan started now would stop at it. Answers why it couldn't be written,
-    None when it was or there was nothing to release."""
+    scan started now would stop at it. Only the lock the caller judged
+    (`judged`, _lock_as_it_is from before it looked) is a dead scan's: one
+    that has changed since is that of a scan that has just begun. Answers why
+    it couldn't be written, None when it was or there was nothing to release,
+    and whether another scan has the lock now."""
     began = _lock_started_at(now)
     if began is None:
-        return None
+        return None, False
     path = repos.REPO_SCANS_DIR / LOCK_NAME
     released = {
         "running": False,
@@ -558,16 +643,22 @@ def _release_dead_lock(now: float) -> str | None:
     draft = path.with_name(f"{LOCK_NAME}.dashboard-tmp")
     try:
         draft.write_text(json.dumps(released, indent=2) + "\n")
-        os.replace(draft, path)
+        # Compared last, right before the move: Hermes takes the lock with a
+        # plain write, so nothing here can keep it from doing so in between.
+        taken = _lock_as_it_is() != judged
+        if not taken:
+            os.replace(draft, path)
+            logger.warning("Released the repo scan lock a dead scan left (it began %s)",
+                           datetime.fromtimestamp(began).isoformat(timespec="seconds"))
+            return None, False
+        error = None
     except OSError as e:
-        try:
-            draft.unlink()
-        except OSError:
-            pass
-        return str(e)[:200]
-    logger.warning("Released the repo scan lock a dead scan left (it began %s)",
-                   datetime.fromtimestamp(began).isoformat(timespec="seconds"))
-    return None
+        taken, error = False, str(e)[:200]
+    try:
+        draft.unlink()
+    except OSError:
+        pass
+    return error, taken
 
 
 def _start(listing: dict, run) -> dict:
@@ -595,15 +686,23 @@ def _start(listing: dict, run) -> dict:
         _set_note(f"No scan started: the scan job is {job['id']}, but {tasks.AMBIGUOUS_JOB}.",
                   "warn", False)
         return scan_state()
+    if repos.scan_skill_works_elsewhere():
+        _set_note(f"No scan started: Hermes's {repos.SCAN_SKILL} skill works in ~/.hermes, and this page shows "
+                  f"{repos.HOME_SHOWN}. deploy/REPO_SCAN.md says how to set it up for that home.", "warn", False)
+        return scan_state()
     # Looked at again: GitHub and the cron list took seconds to answer, and a
     # scheduled scan may have begun meanwhile.
     now = time.time()
+    held = _lock_as_it_is()  # before the look, which is about this lock then
     since = running_since(now)
     if since is not None:
         return _already_running(since, now)
     # No scan runs, so a lock that still says one does is a dead scan's:
     # Hermes's procedure would stop at it.
-    error = _release_dead_lock(now)
+    error, taken = _release_dead_lock(held, now)
+    if taken:
+        now = time.time()
+        return _already_running(running_since(now) or now, now)
     if error:
         _set_note(f"No scan started: the scan before this one left its lock behind, and it couldn't be "
                   f"released ({error}). Hermes won't scan while {repos.HOME_SHOWN}/repo-scans/{LOCK_NAME} "

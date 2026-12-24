@@ -217,6 +217,7 @@ def _fetch_rates() -> dict | None:
         "xmr_per_hs_day": (_positive(profit.get(str(int(port))))
                            if isinstance(profit, dict) and _is_number(port) else None),
     }
+    _last_good_rates.update({key: value for key, value in rates.items() if value is not None})
     return rates if any(value is not None for value in rates.values()) else None
 
 
@@ -270,15 +271,14 @@ def _or_last_good(store: dict, key, live: dict | None) -> dict | None:
     return {**last_good, "stale": True} if last_good else None
 
 
-def _with_live_rates(snapshot: dict) -> dict:
-    """The last good `snapshot` with the pool's price and earnings rate of
-    now, each its own where the live answer lacks it. They are the pool's
-    figures, not the wallet's: they may answer while the wallet's stats fail,
-    and may have failed when those last answered."""
-    live = _fetch_rates()
-    if live is None:
+def _with_last_rates(snapshot: dict) -> dict:
+    """The last good `snapshot` with the pool's price and earnings rate as
+    last read, each on its own. They are the pool's figures, not the
+    wallet's: they may answer while the wallet's stats fail, and may have
+    failed when those last answered."""
+    if not _last_good_rates:
         return snapshot
-    rates = {key: snapshot[key] if value is None else value for key, value in live.items()}
+    rates = {key: _last_good_rates.get(key) for key in ("xmr_usd", "xmr_per_hs_day")}
     errors = [error for error in snapshot["errors"] if error not in (NO_RATES, NO_PRICE, NO_RATE)]
     return {**snapshot, **rates, "errors": errors + _rates_errors(rates)}
 
@@ -302,6 +302,10 @@ def _as_shown(snapshot: dict, now: float) -> dict:
 # The last good snapshot and history per wallet, for while the pool is down.
 _last_good_snapshots: dict[str, dict] = {}
 _last_good_histories: dict[str, dict] = {}
+# The pool's price and earnings rate as last read. Not kept in the snapshots:
+# a poll that put them into the one it had read, after waiting for the pool,
+# undid a newer snapshot another poll had stored meanwhile.
+_last_good_rates: dict[str, float] = {}
 
 
 def get_pool_snapshot(wallet: str) -> dict | None:
@@ -330,15 +334,19 @@ def get_pool_snapshot(wallet: str) -> dict | None:
 
     None when the stats call fails and there is no earlier answer. The other
     calls failing only empties their own fields, and while the stats fail the
-    earlier answer has the pool's price and rate of now (_with_live_rates).
+    earlier answer has the pool's price and rate of now (_with_last_rates).
     Has `.cache_clear()`."""
     # Not an address: nothing to ask, and nothing of the text reaches a URL.
     if not _is_address(wallet):
         return None
     live = _live_snapshot(wallet)
     if live is None and wallet in _last_good_snapshots:
-        _last_good_snapshots[wallet] = _with_live_rates(_last_good_snapshots[wallet])
+        # Asked before the last good answer is read: another poll may store
+        # a newer one while this one waits.
+        _fetch_rates()
     snapshot = _or_last_good(_last_good_snapshots, wallet, live)
+    if live is None and snapshot:
+        snapshot = _with_last_rates(snapshot)
     return _as_shown(snapshot, time.time()) if snapshot else None
 
 
@@ -346,6 +354,7 @@ def _clear_snapshots() -> None:
     for fetch in (_fetch_stats, _fetch_workers, _fetch_payments, _fetch_threshold, _fetch_rates):
         fetch.cache_clear()
     _last_good_snapshots.clear()
+    _last_good_rates.clear()
 
 
 get_pool_snapshot.cache_clear = _clear_snapshots

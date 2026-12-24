@@ -119,7 +119,7 @@ def project_save_from_chat(request: Request, session_id: str = Form("")):
 @router.post("/projects/{slug}/delete")
 def project_delete(
     request: Request, slug: str, view: str = Form("modal"), scope: str = Form("full"),
-    expect: str | None = Form(None), shown_at: float | None = Form(None),
+    expect: str = Form(""), shown_at: float = Form(0.0),
 ):
     from app.routers.partials_projects import render_project_removed
     from app.services.projects import delete_project, list_projects
@@ -137,7 +137,8 @@ def project_delete(
     # `expect` is the name of the project the user confirmed the delete for
     # (the card's and the modal's Delete send it) and `shown_at` when it was
     # shown: one changed, or deleted and made again, since isn't deleted. A
-    # page from before they were sent still deletes, see delete_project.
+    # page from before they were sent can't say which project it showed, and
+    # deletes nothing that could be another one: see delete_project.
     try:
         delete_project(slug, expected=expect, shown_at=shown_at)
         error = None
