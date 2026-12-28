@@ -47,7 +47,9 @@ from app.hermes_cli import run_hermes
 logger = logging.getLogger(__name__)
 
 # Hermes's own store of the jobs `cron list` prints (its cron/jobs.py). Opened
-# only for a list that has an id twice, to tell which row is the job's.
+# only for a list that has an id twice, to tell which row is the job's, and for
+# a job that has the repo scan's name and doesn't show its skill, for its prompt
+# (repo_scan._does_scan).
 CRON_JOBS_PATH = HERMES_HOME / "cron" / "jobs.json"
 
 JOB_HEADER_RE = re.compile(r"^\s{0,4}([0-9a-f]{8,16})\s+\[([\w-]+)\]\s*$")
@@ -164,7 +166,7 @@ def get_cron_jobs() -> list[dict]:
     return _own_rows(parse_cron_list(run_hermes("cron", "list", "--all", timeout=15), time.time()))
 
 
-def _stored_jobs() -> dict[str, dict]:
+def stored_jobs() -> dict[str, dict]:
     """The jobs in Hermes's own store, by id and in its order; {} when it
     can't be read as one. An id it has twice comes without a job: nothing
     tells which of the two an action would reach."""
@@ -195,7 +197,7 @@ def _own_rows(jobs: list[dict]) -> list[dict]:
     if not any(job["ambiguous"] for job in jobs):
         return jobs
     kept, settled = [], False
-    for job_id, stored in _stored_jobs().items():
+    for job_id, stored in stored_jobs().items():
         rows = [job for job in jobs if job["id"] == job_id]
         name = str(stored.get("name") or "").strip()
         named = [job for job in rows if name and job["name"] == name]

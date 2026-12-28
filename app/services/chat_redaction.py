@@ -21,7 +21,7 @@ It goes by pattern, so it catches the shapes below and can miss others:
 Words after a label that say it has no value, or why it was refused, stay
 ("DB_PASSWORD: unbound variable", "token: 401 Unauthorized"). The rule is
 agent_collector.NO_VALUE, so that a mirror's collector and this agree on it,
-as they do on what is a token on the line after "Bearer" (WRAPPED_BEARER).
+as they do on what is a token on the line after "Bearer" (scrub_wrapped_bearer).
 
 Every pattern is anchored (at the start of a run of name characters, at a
 literal) so that a long line is read once, not once per character.
@@ -32,7 +32,7 @@ import json
 import re
 from functools import lru_cache
 
-from app.services.agent_collector import NO_VALUE, WRAPPED_BEARER
+from app.services.agent_collector import NO_VALUE, scrub_wrapped_bearer
 
 REDACTED = "[REDACTED]"
 
@@ -335,9 +335,10 @@ def redact_sensitive_text(value: object) -> str:
     if "=" in text:
         text = _QUERY_PARAM.sub(_query_param, text)
     text = _redact_command_passwords(text)
+    # Before the labels: "Bearer" alone on the first line is a label's value.
+    text = scrub_wrapped_bearer(text, REDACTED)
     text = _redact_labelled(text)
     text = _BEARER.sub(r"\1" + REDACTED, text)
-    text = WRAPPED_BEARER.sub(r"\1" + REDACTED, text)
     return _TOKENS.sub(_token, text)
 
 

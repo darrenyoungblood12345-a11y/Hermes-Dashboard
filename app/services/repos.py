@@ -305,17 +305,41 @@ def scan_limit(started_at: float) -> int | None:
 
 
 def scan_skill_works_elsewhere() -> bool:
-    """Whether the scan's procedure here still names the files of the default
-    home, ~/.hermes, while the dashboard reads another and both are there: set
-    up without the change REPO_SCAN.md asks for then, a scan goes by that
-    home's token and writes its scans there."""
+    """Whether the scan's procedure here still names files of the default
+    home, ~/.hermes, that aren't the ones the dashboard reads, while it reads
+    another home and both are there: set up without the change REPO_SCAN.md
+    asks for then, a scan goes by that home's token and writes its scans
+    there. Not when they are the same files after all: a home with its own
+    cron jobs and skills can link its .env and repo-scans to the default
+    home's."""
     default = Path.home() / ".hermes"
     if not default.is_dir() or default.resolve() == HERMES_HOME.resolve():
         return False
     skill = scan_skill()
+    if skill is None:
+        return False
     homes = "|".join(re.escape(str(home)) for home in ("~", "$HOME", "${HOME}", Path.home()))
-    return skill is not None and bool(
-        re.search(rf"(?:{homes})/\.hermes/(?:\.env|repo-scans|repo-cache)\b", skill[0]))
+    named = set(re.findall(rf"(?:{homes})/\.hermes/(\.env|repo-scans|repo-cache)\b", skill[0]))
+    one_scans = _one_path(default / "repo-scans", REPO_SCANS_DIR)
+    shared = {
+        # Another file with the same token in it does as well.
+        ".env": lambda: _one_path(default / ".env", ENV_PATH) or (
+            github_token() != "" and env_value(TOKEN_KEY, default / ".env") == github_token()),
+        "repo-scans": lambda: one_scans,
+        # Clones only. With one repo-scans there is one lock, so no scan of the
+        # other home works in them meanwhile.
+        "repo-cache": lambda: one_scans or _one_path(default / "repo-cache", HERMES_HOME / "repo-cache"),
+    }
+    return not all(shared[name]() for name in named)
+
+
+def _one_path(one: Path, other: Path) -> bool:
+    """Whether two paths lead to one file or folder, through links too; where
+    neither is there yet, whether both would make the same one."""
+    try:
+        return one.resolve() == other.resolve()
+    except (OSError, RuntimeError):  # a loop of links: Python before 3.13 raises
+        return False
 
 
 def fix_prompt(repo: dict, bug: dict) -> str:

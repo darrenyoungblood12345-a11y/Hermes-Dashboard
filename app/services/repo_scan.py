@@ -45,7 +45,10 @@ SCAN_JOB_NAME_RE = re.compile(
     r"(?:repo bug scan|repo-bug-scan)"
     r"(?: \((?:[\d:. ]|am|pm|at|every|daily|nightly|night|morning|noon|evening|midnight)+\))?",
     re.IGNORECASE)
-LOCK_NAME = ".scan-lock.json"
+# The scan as a job's prompt names it ("Run the repo-bug-scan procedure now."),
+# or the folder it writes to, in a prompt that has the procedure itself.
+SCAN_IN_PROMPT_RE = re.compile(r"repo[- ]bug[- ]scan|repo-scans", re.IGNORECASE)
+LOCK_NAME = repo_scan_outcome.LOCK_NAME
 # The procedure's own rule: a lock older than this is a scan that died.
 LOCK_STALE_AFTER_S = 3 * 3600
 # A lock stamped later than now by more than this is another clock's, not a scan.
@@ -118,6 +121,19 @@ def _named_as_scan(job: dict) -> bool:
     return any(name == known or name.startswith(f"{known} (") for known in SCAN_JOB_NAMES)
 
 
+def _does_scan(job: dict, stored: dict[str, dict]) -> bool | None:
+    """Whether a job with the scan's name does scan, by what it is now: it
+    loads the skill, or its prompt in Hermes's store (`stored`) names it. Not
+    when it shows other skills, or its prompt doesn't: a job can be given
+    another task and keep its name. None when nothing tells."""
+    if _loads_scan(job):
+        return True
+    prompt = stored.get(job["id"], {}).get("prompt")
+    if isinstance(prompt, str) and prompt.strip():
+        return bool(SCAN_IN_PROMPT_RE.search(prompt))
+    return False if job.get("skills") else None
+
+
 def _scan_jobs(jobs: list[dict]) -> list[dict]:
     """The scan jobs of `jobs`, each told by itself, whatever else is listed:
     one that loads the scan's skill, whatever its name, or that has the name
@@ -126,20 +142,34 @@ def _scan_jobs(jobs: list[dict]) -> list[dict]:
     those that are nearly named so: "Repo bug scan (weekdays 5 am)" is a scan
     then, and "Repo bug scan (weekly summary mail)" may be another job where
     the scans show their skill. Never one that only mentions the scan:
-    "Publish Repo bug scan summary" is another job. The runs of all of these
-    are scans, for whether one runs and for how the last one ended."""
+    "Publish Repo bug scan summary" is another job. Nor one that kept the name
+    but does something else now (_does_scan). The runs of all of these are
+    scans, for whether one runs and for how the last one ended."""
     named = _named_as_documented if any(_loads_scan(job) for job in jobs) else _named_as_scan
-    return [job for job in jobs if _loads_scan(job) or named(job)]
+    found = [job for job in jobs if _loads_scan(job) or named(job)]
+    if all(_loads_scan(job) for job in found):
+        return found
+    stored = tasks.stored_jobs()
+    return [job for job in found if _does_scan(job, stored) is not False]
 
 
 def scan_job(jobs: list[dict]) -> dict | None:
     """The job a press starts: a scan job that is switched on before a paused
-    one, the first listed of those. One that has the documented name, or is
-    nearly named so, goes before one that only loads the skill, which may do
-    more ("Weekly digest")."""
+    one, the first listed of those. In this order, whichever are on: one with
+    the scan's name that is known to scan (_does_scan); one that loads the
+    scan's skill and no other; one of which only the name says so, and which
+    may do something else by now; one that does more than scan ("Weekly
+    digest"). Of those with the name, a documented one before a nearly named
+    one."""
     found = _scan_jobs([job for job in jobs if not job.get("read_only")])
-    found = [job for job in found if _named_as_documented(job)] or [
-        job for job in found if _named_as_scan(job)] or found
+    stored = {} if all(_loads_scan(job) for job in found) else tasks.stored_jobs()
+    named = [job for job in found if _named_as_documented(job)] + [
+        job for job in found if _named_as_scan(job) and not _named_as_documented(job)]
+    known = [job for job in named if _does_scan(job, stored)]
+    found = (
+        [job for job in known if _named_as_documented(job)] or known
+        or [job for job in found if job.get("skills") == [repos.SCAN_SKILL]]
+        or [job for job in named if _named_as_documented(job)] or named or found)
     # One whose id is listed twice only when there is no other: _start refuses it.
     found = [job for job in found if not job.get("ambiguous")] or found
     return next((job for job in found if job.get("state") == "active"), found[0] if found else None)
@@ -187,13 +217,20 @@ def _lock_passed_on(began: float, ends: dict[str, float]) -> bool:
     """Whether the lock is no longer that of the scan that began at `began`
     (a scan takes it within START_GRACE_S): the dashboard has released it, or
     a later scan has had it and ended on record since (`ends`). Released with
-    no such end, it may be that scan's own doing: it is about to end."""
+    no such end, it may be that scan's own doing: it is about to end. Nor is it
+    passed on by what that scan itself writes into it as it goes (the repos it
+    has scanned): it still says when that scan took it."""
     path = repos.REPO_SCANS_DIR / LOCK_NAME
     try:
         lock, written_at = json.loads(path.read_text()), path.stat().st_mtime
     except (OSError, ValueError):
         return False
-    return isinstance(lock, dict) and written_at > began + START_GRACE_S and (
+    if not isinstance(lock, dict):
+        return False
+    taken_at = repo_scan_outcome.timestamp(lock.get("started_at"))
+    if "released_by" not in lock and taken_at is not None and taken_at <= began + START_GRACE_S:
+        return False
+    return written_at > began + START_GRACE_S and (
         "released_by" in lock or any(ended_at >= written_at for ended_at in ends.values()))
 
 
@@ -679,8 +716,12 @@ def _start(listing: dict, run) -> dict:
         return scan_state()
     job = scan_job(jobs)
     if job is None:
-        _set_note('No scan started: Hermes has no "Repo bug scan" cron job. '
-                  "deploy/REPO_SCAN.md has the prompt that sets it up.", "warn", False)
+        # One that has the name was left out for what it does now (_does_scan).
+        other = next((job["name"].strip() for job in jobs
+                      if _named_as_documented(job) and not job.get("read_only")), None)
+        why = (f'Hermes\'s "{other}" cron job does something else now.' if other
+               else 'Hermes has no "Repo bug scan" cron job.')
+        _set_note(f"No scan started: {why} deploy/REPO_SCAN.md has the prompt that sets it up.", "warn", False)
         return scan_state()
     if job.get("ambiguous"):
         _set_note(f"No scan started: the scan job is {job['id']}, but {tasks.AMBIGUOUS_JOB}.",

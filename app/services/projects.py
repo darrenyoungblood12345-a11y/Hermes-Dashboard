@@ -722,8 +722,7 @@ def delete_project(slug: str, expected: str | None = None, shown_at: float | Non
         if not path.is_file():
             return  # deleted elsewhere: not this delete's to record
         name = _stored_name(slug)
-        remade = shown_at is not None and any(
-            record["slug"] == slug and record["ts"] > shown_at for record in deleted_projects())
+        remade = shown_at is not None and last_deleted_at(slug) > shown_at
         if remade or (expected is not None and name.strip() != expected.strip()):
             raise ValueError(UNSEEN_DELETE if expected == "" else STALE_DELETE.format(name=name))
         now = time.time()
@@ -790,6 +789,13 @@ def deleted_projects() -> list[dict]:
     """
     records = _deletion_records(OLD_DELETIONS_LOG) + _deletion_records(deleted_dir() / DELETED_LOG_NAME)
     return sorted(records, key=lambda record: record["ts"])
+
+
+def last_deleted_at(slug: str) -> float:
+    """When a project under this slug was last deleted, 0 for never. A page
+    that read the project before then (get_project_detail's shown_at) shows
+    one that is gone: what has its slug now was made again, whatever its name."""
+    return max((record["ts"] for record in deleted_projects() if record["slug"] == slug), default=0.0)
 
 
 def toggle_task(slug: str, section: str, index: int, done: bool,
@@ -1208,9 +1214,20 @@ def get_project_detail(slug: str) -> dict | None:
     }
 
 
-def get_project_chat_context(slug: str) -> str | None:
+def chat_project_gone(slug: str, seen_at: float = 0.0) -> str:
+    """What became of a chat's project, which its page read at seen_at (0 from
+    a page that doesn't say): "deleted", "replaced" by one made again under
+    its slug since, or "" while it is there."""
+    if not SLUG_RE.match(str(slug)) or not (PROJECTS_DIR / f"{slug}.md").is_file():
+        return "deleted"
+    return "replaced" if seen_at and last_deleted_at(slug) > seen_at else ""
+
+
+def get_project_chat_context(slug: str, seen_at: float = 0.0) -> str | None:
     """Return a compact, model-facing context block for a dashboard project
-    (None when it is gone or can't be read)."""
+    (None when it is gone, chat_project_gone, or can't be read)."""
+    if chat_project_gone(slug, seen_at):
+        return None
     try:
         detail = get_project_detail(slug)
     except ProjectUnreadable:

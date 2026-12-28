@@ -2328,14 +2328,23 @@
   // Projects (Full) on this page) drops the context too, or every later send
   // would still carry the deleted project. The delete answers 200 with the
   // refreshed list, also when the project was already gone. A refused one
-  // answers 200 too, but puts the project back in its dialog (HX-Retarget).
+  // answers 200 too, but puts the project back in its dialog (HX-Retarget):
+  // the chat's own, changed since, or another one made under its slug after
+  // the chat's was deleted elsewhere. X-Project-Deleted-At tells them apart:
+  // the chat's was there when this page read it (#chat-project-seen).
   document.body.addEventListener("htmx:afterRequest", function (e) {
     var detail = e.detail || {};
     var config = detail.requestConfig;
     var slug = new URLSearchParams(location.search).get("project");
     if (!slug || !detail.successful || !config || config.verb !== "post") return;
     if (config.path !== "/actions/projects/" + slug + "/delete") return;
-    if (!detail.xhr || !detail.xhr.getResponseHeader("HX-Retarget")) clearProjectContext();
+    if (!detail.xhr || !detail.xhr.getResponseHeader("HX-Retarget")) {
+      clearProjectContext();
+      return;
+    }
+    var seen = document.getElementById("chat-project-seen");
+    var deletedAt = parseFloat(detail.xhr.getResponseHeader("X-Project-Deleted-At"));
+    if (seen && deletedAt > parseFloat(seen.value)) clearProjectContext();
   });
 
   window.startNewChat = startNewChat;

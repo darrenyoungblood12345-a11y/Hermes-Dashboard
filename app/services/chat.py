@@ -2871,7 +2871,8 @@ async def retry_chat_job(job_id: str, chat_session_id: str = "", pending_job: st
     """Send a failed turn's message again, in its chat's session.
 
     It goes out as a send of it would now: a message in a project's chat gets
-    the project's context as it is now (none once the project is deleted),
+    the project's context as it is now (none once the project is deleted, also
+    when another was made under its name since),
     and any other turn sends its exact prompt again.
 
     The session is the one the turn resolved. One that failed before it got a
@@ -2905,7 +2906,8 @@ async def retry_chat_job(job_id: str, chat_session_id: str = "", pending_job: st
             raise RetryRejected("handoff_done")
     text = job["text_in"]
     if job.get("project"):
-        project_context = await asyncio.to_thread(get_project_chat_context, job["project"])
+        project_context = await asyncio.to_thread(
+            get_project_chat_context, job["project"], job.get("project_seen", 0.0))
         text = with_file_note(apply_project_chat_context(job["visible_text"], project_context))
     # Other requests ran during those reads: another Retry of this turn may
     # have gone through, or a Do it started its suggestion again.
@@ -2931,6 +2933,7 @@ async def retry_chat_job(job_id: str, chat_session_id: str = "", pending_job: st
         on_turn_success(new_job_id, job["on_success"])
     if job.get("handoff"):
         assign_handoff(new_job_id, job["handoff"])
+    assign_project_seen(new_job_id, job.get("project_seen", 0.0))
     return new_job_id
 
 
@@ -3164,6 +3167,16 @@ def assign_handoff(job_id: str, handoff: str) -> None:
     job = _jobs.get(job_id)
     if job is not None:
         job["handoff"] = handoff
+
+
+def assign_project_seen(job_id: str, seen_at: float) -> None:
+    """When the page the job's message came from read its project: a Retry
+    tells by it that the project was deleted since, and that what has its slug
+    now is another one (projects.chat_project_gone). Register it as
+    assign_handoff."""
+    job = _jobs.get(job_id)
+    if job is not None:
+        job["project_seen"] = seen_at
 
 
 # The hand-offs whose message is on its way into a busy chat (handoff_starting).

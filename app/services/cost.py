@@ -813,9 +813,10 @@ def _external_agent_card(agent: str, label: str, period: str) -> dict:
             # Mac's import is the state, as before there were two.
             behind = _machines_behind(machines, start, end) if len(machines) > 1 else []
             # An import from before the period (23:56 for Day at 01:30) has
-            # read none of it: no activity in it would be unconfirmed.
+            # read none of it: no activity in it would be unconfirmed. So it
+            # is when a run since the import failed: nothing read the rest.
             card["coverage_complete"] = (state is not None and not card["import_stale"]
-                                         and state[0] >= start and not behind)
+                                         and state[0] >= start and not failed_run and not behind)
             # Messages and tokens alike: the headline counts main and subagent
             # work, and the main/subagent split adds up to it.
             row = db.execute(PERIOD_USAGE_SQL, (agent, start, end)).fetchone()
@@ -935,8 +936,10 @@ def _machine_imports(machines: list[sqlite3.Row]) -> str | None:
 
 def _machines_behind(machines: list[sqlite3.Row], start: float, end: float) -> list[str]:
     """Each Mac whose store is not read for the period, and since when: never
-    imported, an import the hourly runs should have replaced (stale), or one
-    from before the period began. The rule one Mac's import is held to."""
+    imported, an import the hourly runs should have replaced (stale), one
+    from before the period began, or one that a run since then failed to
+    replace. The rule one Mac's import is held to. Another Mac's import says
+    nothing of it, however new and however empty."""
     behind = []
     for row in machines:
         imported_at = row["imported_at"]
@@ -946,6 +949,8 @@ def _machines_behind(machines: list[sqlite3.Row], start: float, end: float) -> l
             behind.append(f"{row['machine']} last imported {humanize_ago(imported_at)}")
         elif imported_at < start:
             behind.append(f"{row['machine']} last imported {humanize_ago(imported_at)}, before this period began")
+        elif row["error"]:  # an import clears it
+            behind.append(f"{row['machine']} last imported {humanize_ago(imported_at)} and could not be read since")
     return behind
 
 
@@ -963,24 +968,27 @@ def _claude_pro_card(period: str) -> dict:
 # event_id of a row it made from an upload of a session's totals.
 CLAUDE_CLOUD_AGENT = "claude_cloud"
 UPLOADED_EVENT_LIKE = "usage:totals:%"
-# This long without a check-in is an outage to the receiver itself, once it is
-# back (its OUTAGE_AFTER_S: two and a half heartbeats). What was sent since may
-# be lost, so a period is not covered from then on; the "receiver down" badge
-# waits for STALE_IMPORT_SECONDS.
-RECEIVER_OUTAGE_SECONDS = 750
+# After this long without a check-in one is missing, and the receiver itself
+# keeps the gap as doubtful once it is back (its DOUBTFUL_AFTER_S: one and a
+# half heartbeats). What was sent since may be lost, so a period is not covered
+# from then on; the "receiver down" badge waits for STALE_IMPORT_SECONDS.
+RECEIVER_SILENT_SECONDS = 450
 
 
-def _outage_note(outages: list) -> str:
-    """The card's words for the receiver's outages in the period, or ""."""
+def _outage_note(outages: list, doubtful: bool = False) -> str:
+    """The card's words for the receiver's outages in the period, or for the
+    gaps that may have been one (doubtful), or ""."""
     if not outages:
         return ""
+    was, lost = (("may have been", "usage sent then may be missing") if doubtful
+                 else ("was", "usage sent then was not recorded"))
     started, ended = (datetime.fromtimestamp(at).astimezone() for at in outages[-1])
     span = (f"{started.strftime('%b %d %H:%M')} to "
             f"{ended.strftime('%H:%M %Z' if ended.date() == started.date() else '%b %d %H:%M %Z')}")
     if len(outages) == 1:
-        return f"The receiver was unreachable {span}; usage sent then was not recorded."
+        return f"The receiver {was} unreachable {span}; {lost}."
     times = "twice" if len(outages) == 2 else f"{len(outages)} times"
-    return f"The receiver was unreachable {times} in this period, last {span}; usage sent then was not recorded."
+    return f"The receiver {was} unreachable {times} in this period, last {span}; {lost}."
 
 
 # A project's upload of its threads' totals is late after this many of the
@@ -1105,7 +1113,7 @@ def _claude_cloud_card(period: str) -> dict | None:
             # check of the published address keeps failing.
             card["import_stale"] = listening_at is None or end - listening_at > STALE_IMPORT_SECONDS
             # Not "down" yet, but what was sent since is already in doubt.
-            silent = listening_at is None or end - listening_at > RECEIVER_OUTAGE_SECONDS
+            silent = listening_at is None or end - listening_at > RECEIVER_SILENT_SECONDS
             failed_check = ""
             # At the same time as the last good one: the receiver was stopped.
             if run and run["error"] and (listening_at is None or run["ran_at"] >= listening_at):
@@ -1120,14 +1128,15 @@ def _claude_cloud_card(period: str) -> dict | None:
                 down = ""
             # When the receiver was not known to be up in the period (the
             # receiver keeps each gap once it is up again): what was sent then
-            # is lost. A store from a receiver without the table has none.
-            outages = []
-            if "claude_cloud_outages" in tables:
-                outages = db.execute(
-                    "SELECT started_at, ended_at FROM claude_cloud_outages"
-                    " WHERE ended_at > ? AND started_at < ? ORDER BY started_at", (start, end)
-                ).fetchall()
-            gap = _outage_note(outages)
+            # is lost, or may be where a single check failed or was missing. A
+            # store from a receiver without the table has none.
+            outages, doubtful = [
+                db.execute(f"SELECT started_at, ended_at FROM {table}"
+                           " WHERE ended_at > ? AND started_at < ? ORDER BY started_at", (start, end)).fetchall()
+                if table in tables else []
+                for table in ("claude_cloud_outages", "claude_cloud_doubtful_gaps")
+            ]
+            gap = " ".join(filter(None, [_outage_note(outages), _outage_note(doubtful, doubtful=True)]))
             # Each project that uploads its threads' totals, and those whose
             # upload has stopped coming (a store from a receiver without the
             # table has none).
@@ -1162,10 +1171,12 @@ def _claude_cloud_card(period: str) -> dict | None:
             if received_at:
                 card["last_import"] = datetime.fromtimestamp(received_at).astimezone().strftime("%b %d %H:%M %Z")
             # With the receiver silent, or its latest check failed, or down
-            # for a while in the period, a period that shows nothing may only
+            # for a while in the period, or maybe down (one check failed, and
+            # the next was good), a period that shows nothing may only
             # lack what was sent meanwhile, or what a project's next upload
             # brings: unconfirmed, not "No activity".
-            card["coverage_complete"] = not (silent or failed_check or outages or late or partial or awaited)
+            card["coverage_complete"] = not (silent or failed_check or outages or doubtful or late or partial
+                                             or awaited)
             card.update(dict(db.execute(PERIOD_USAGE_SQL, (CLAUDE_CLOUD_AGENT, start, end)).fetchone()))
             latest = db.execute("""
                 SELECT s.title, s.project_path FROM claude_cloud_sessions s

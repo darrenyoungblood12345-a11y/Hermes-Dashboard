@@ -24,6 +24,7 @@ from app.services.chat import (
     RetryRejected,
     SteerRefused,
     assign_handoff,
+    assign_project_seen,
     chat_busy,
     chat_queue_key,
     chat_queue_ready,
@@ -66,6 +67,7 @@ from app.services.daily_actions import (
 from app.services.projects import (
     apply_project_chat_context,
     chat_bubble_text,
+    chat_project_gone,
     get_project_chat_context,
     visible_chat_text,
 )
@@ -265,6 +267,15 @@ HANDOFF_UNNAMED_ERROR = (
 )
 
 
+# Under a message sent from a project's chat whose project is gone
+# (chat_project_gone).
+PROJECT_GONE_NOTES = {
+    "deleted": "This chat's project was deleted, so your message went without its details.",
+    "replaced": "This chat's project was deleted and another one has its name now, so your message went without "
+                "project details. To chat about the new one, open it from Projects.",
+}
+
+
 def _chat_error(request: Request, message: str, status_code: int,
                 clear_daily_action: bool = False):
     """An inline chat error bubble (chat.js swaps marked error responses in).
@@ -318,6 +329,7 @@ async def chat_send(
     confirm: str = Form(""),
     attachment: list[str] = Form([]),
     submission_id: Annotated[str, Form()] = "",
+    project_seen: Annotated[float, Form()] = 0.0,
 ):
     """Take a message, once: a repeat of a named send gets the first one's
     answer (its run, or that it became a steer), waiting for it if need be.
@@ -326,7 +338,7 @@ async def chat_send(
     one's project or hand-off: the same words sent again from their chat,
     opened anew, have lost those, and would run twice. So a repeat's turn
     says that it is the first run (REPEAT_NOTE), not a new one."""
-    message = (request, text, session_id, project, pending_job, daily_action, confirm, attachment)
+    message = (request, text, session_id, project, pending_job, daily_action, confirm, attachment, project_seen)
     if not SUBMISSION_ID.fullmatch(submission_id):
         return await _send_message(*message)
     _prune_submissions()
@@ -379,7 +391,7 @@ async def _send_named(submission_id: str, sent: dict, message: tuple) -> Respons
 
 async def _send_message(
     request: Request, text: str, session_id: str, project: str, pending_job: str,
-    daily_action: str, confirm: str, attachment: list[str],
+    daily_action: str, confirm: str, attachment: list[str], project_seen: float,
 ):
     typed_text = text.strip()
     upload_ids = [upload_id.strip() for upload_id in attachment if upload_id.strip()]
@@ -422,6 +434,7 @@ async def _send_message(
     parsed_command = None
     command_result = None
     policy = None
+    project_gone = ""
     if split_slash_command(visible_text) is not None:
         command_result = await asyncio.to_thread(
             run_dashboard_slash_command,
@@ -501,8 +514,14 @@ async def _send_message(
         # The chat names its project by slug, and its context is built here
         # for each send (and again for a Retry, see retry_chat_job): a task
         # ticked or edited since the page loaded reaches Hermes as it is now,
-        # and a deleted project sends no context.
-        project_context = await asyncio.to_thread(get_project_chat_context, project) if project else None
+        # and a deleted project sends no context. Nor does another project made
+        # under its slug since the page read it (project_seen): the turn says
+        # so, and the chat lets go of it (_turn_reply).
+        project_context = None
+        if project:
+            project_context = await asyncio.to_thread(get_project_chat_context, project, project_seen)
+            if project_context is None:
+                project_gone = await asyncio.to_thread(chat_project_gone, project, project_seen)
         # A message (never a command) ends with how Hermes hands a file back.
         model_text = chat_files.with_file_note(apply_project_chat_context(visible_text, project_context))
     handoff_key = handoff_token(*handoff) if handoff is not None else ""
@@ -539,16 +558,17 @@ async def _send_message(
             with handoff_starting(handoff_key):
                 return await _busy_message(
                     request, model_text, visible_text, project, session_id.strip(), pending_job.strip(),
-                    handoff, daily_action,
+                    handoff, daily_action, project_seen, project_gone,
                 )
         return _chat_error(request, BUSY_ERROR, 409)
     _assign_handoff(job_id, handoff)
+    assign_project_seen(job_id, project_seen)
     # Only a send that carried a hand-off token clears it; other sends (and
     # retries, reopened turns) leave the form alone. Leaving the chat (a past
     # session, "+ New chat", /new, a plan) clears it too.
     return _turn_reply(
         request, visible_text, job_id, clear_daily_action=bool(daily_action),
-        reload_history=policy is not None and policy.reload_history,
+        reload_history=policy is not None and policy.reload_history, project_gone=project_gone,
     )
 
 
@@ -561,13 +581,16 @@ def _assign_handoff(job_id: str, handoff: tuple | None) -> None:
 
 
 def _turn_reply(request: Request, text: str, job_id: str, *, note: str = "",
-                clear_daily_action: bool = False, reload_history: bool = False):
+                clear_daily_action: bool = False, reload_history: bool = False, project_gone: str = ""):
     """The sent message and its turn, which streams from *job_id*; *note*
-    says what a message sent into a busy chat did (_busy_message)."""
+    says what a message sent into a busy chat did (_busy_message), and
+    *project_gone* what became of the project it was about
+    (chat_project_gone): the chat is about none from then on."""
     return templates.TemplateResponse(request, "partials/chat_send.html", {
         "text": text,
         "job_id": job_id,
         "busy_note": note,
+        "project_gone_note": PROJECT_GONE_NOTES.get(project_gone, ""),
         "clear_daily_action": clear_daily_action,
         # /undo, /retry: Hermes rewinds the session, so the chat reloads its
         # history once the run ends (chat.js reloadAfterHistoryCommand).
@@ -714,7 +737,8 @@ async def _busy_prompt_command(request: Request, command: str, args: str, visibl
 
 
 async def _busy_message(request: Request, model_text: str, visible_text: str, project: str,
-                        session_id: str, pending_job: str, handoff: tuple | None, daily_action: str):
+                        session_id: str, pending_job: str, handoff: tuple | None, daily_action: str,
+                        project_seen: float, project_gone: str):
     """A message (a project chat's or a Daily Overview hand-off's too) sent
     while this chat's run is in progress, or turns wait in its queue: it does
     what Hermes's `display.busy_input_mode` says, as in Hermes's own apps.
@@ -766,19 +790,22 @@ async def _busy_message(request: Request, model_text: str, visible_text: str, pr
         except ValueError:
             return _chat_error(request, BUSY_ERROR, 409)
         _assign_handoff(job_id, handoff)
+        assign_project_seen(job_id, project_seen)
         note = BUSY_NOTES["interrupt"] if running is not None else ""
-        return _turn_reply(request, visible_text, job_id, note=note, clear_daily_action=clear)
+        return _turn_reply(request, visible_text, job_id, note=note, clear_daily_action=clear,
+                           project_gone=project_gone)
     enqueue = queue_next_chat_job if mode == "interrupt" else enqueue_chat_job
     try:
         job_id = enqueue(model_text, queue_key, visible_text=visible_text, project=project)
     except QueueFull:
         return _chat_error(request, QUEUE_FULL_ERROR, 409)
     _assign_handoff(job_id, handoff)
+    assign_project_seen(job_id, project_seen)
     if mode == "interrupt":
         # Queued first, so the run is stopped only for a message that will run.
         stopped = running is not None and request_stop(running["job_id"], "interrupt") == "stopping"
         note = BUSY_NOTES["interrupt" if stopped else "interrupt_next"]
-    return _turn_reply(request, visible_text, job_id, note=note, clear_daily_action=clear)
+    return _turn_reply(request, visible_text, job_id, note=note, clear_daily_action=clear, project_gone=project_gone)
 
 
 async def _chat_queue_when_ready(session_id: str, pending_job: str) -> str:

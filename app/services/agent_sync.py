@@ -16,6 +16,7 @@ rename of the `home` link, once the whole archive arrived and checked out.
 Pages never wait on a pull: ensure_fresh() starts one on a thread when the
 copy is due, and the page shows the copy it has.
 """
+import contextlib
 import errno
 import fcntl
 import io
@@ -275,7 +276,9 @@ def sync_agent(agent: Agent, force: bool = False) -> dict:
             state["error"] = f"unexpected error: {error}"[:ERROR_CHARS]
             logger.exception("Syncing %s failed unexpectedly", agent.label)
         finally:
-            shutil.rmtree(root / "incoming", ignore_errors=True)
+            _let_go(_scratch(root))
+            for folder in (root / "incoming", _scratch(root)):
+                shutil.rmtree(folder, ignore_errors=True)
         state["attempted_at"] = time.time()
         state["duration_s"] = round(state["attempted_at"] - started, 2)
         _write_state(agent, state)
@@ -342,23 +345,44 @@ def ssh_command(agent: Agent, host: str, options: tuple[str, ...], args: list[st
     ]
 
 
-def _same_disk(one: Path, other: Path) -> bool:
-    """Whether two folders share a disk's room. Told by its size, not by the
-    device number: two subvolumes of one btrfs disk have a number each."""
-    return shutil.disk_usage(one).total == shutil.disk_usage(other).total
-
-
 def _attempts(agent: Agent, args: list[str]) -> list[tuple[str, list[str], bool]]:
     """(name, command, collector on stdin) for each way to reach the agent."""
     if agent.source_dir:
-        # Its temporary copy is made on this machine, in the same temp folder
-        # as this process's (tempfile). On another disk than the dashboard's
-        # it takes none of the room kept there, and keeps the collector's own.
-        reserve = []
-        if _same_disk(Path(tempfile.gettempdir()), _root(agent)):
-            reserve = ["--keep-free", str(MIN_FREE_BYTES + chat_files.promised_bytes())]
-        return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args, *reserve], False)]
+        return [("local folder", [sys.executable, "-I", str(COLLECTOR), *args], False)]
     return [(host, ssh_command(agent, host, options, args), True) for host, options in agent.hosts]
+
+
+def _scratch(root: Path) -> Path:
+    """Where a pull of a local folder has the collector make its temporary
+    copy of the database: beside the copy it becomes. In the temp folder it
+    could be on any disk, the chat uploads' too, whose room it then took."""
+    return root / "scratch"
+
+
+def _room_for_scratch(agent: Agent, scratch: Path) -> int:
+    """Make the folder, and hold room on its disk for the temporary copy and
+    all that making it takes (disk_space.hold): uploads and other pulls leave
+    that alone until the copy is made (_receive lets go of it). Answers the
+    bytes held, which are all the collector may take."""
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(mode=0o700)
+    size = 0
+    for name in ("state.db", "state.db-wal"):
+        with contextlib.suppress(OSError):
+            size += (agent.source_dir / name).stat().st_size
+    # Twice its size at most: it has part of the tables, its indexes made
+    # anew. And three times that while it is rebuilt (agent_collector).
+    most = 3 * min(MAX_DB_BYTES, 2 * size + WRITE_CHUNK_BYTES)
+    with disk_space.space_lock:
+        room = max(0, min(most, disk_space.spare(scratch, chat_files.promised_bytes())))
+        disk_space.hold(scratch, room)
+    return room
+
+
+def _let_go(scratch: Path) -> None:
+    """Hold no room for it any more, if any was held."""
+    with disk_space.space_lock:
+        disk_space.release(scratch)
 
 
 def _pull(agent: Agent, state: dict, force: bool) -> dict:
@@ -367,6 +391,9 @@ def _pull(agent: Agent, state: dict, force: bool) -> dict:
         if not _room_for(root, 0):
             raise NoRoom(NO_ROOM)
     args = _collector_args(agent, state, force)
+    if agent.source_dir:
+        scratch = _scratch(root)
+        args += ["--scratch", str(scratch), "--room", str(_room_for_scratch(agent, scratch))]
     errors = []
     for number, (name, command, on_stdin) in enumerate(_attempts(agent, args)):
         incoming = root / "incoming"
@@ -386,11 +413,17 @@ def _pull(agent: Agent, state: dict, force: bool) -> dict:
 
 def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, dict[str, bytes]]:
     """Run the collector and take its archive into *incoming*. Returns the
-    manifest and the members kept in memory (IN_MEMORY)."""
+    manifest and the members kept in memory (IN_MEMORY). The room held for a
+    local folder's temporary copy is let go of once the archive begins: the
+    database goes first, so its copy is made then, and the disk itself shows
+    what it takes."""
+    scratch = _scratch(incoming.parent)
+    # SQLite rebuilds the copy in a temp file of its own: there too.
+    env = {**os.environ, "SQLITE_TMPDIR": str(scratch)} if scratch.is_dir() else None
     with tempfile.TemporaryFile() as errors:
         stdin = open(COLLECTOR, "rb") if on_stdin else subprocess.DEVNULL
         try:
-            process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors)
+            process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors, env=env)
         except OSError as error:
             raise SyncError(f"could not start {command[0]}: {error.strerror or error}") from error
         finally:
@@ -407,7 +440,7 @@ def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, 
         stopped = False
         try:
             try:
-                received = _extract(process.stdout, incoming)
+                received = _extract(process.stdout, incoming, lambda: _let_go(scratch))
                 # The padding after the archive's end mark: a collector cut
                 # off while writing it would exit with an error of its own.
                 process.stdout.read(2 * tarfile.RECORDSIZE)
@@ -448,12 +481,14 @@ def _rule(name: str) -> int | None:
     return next((limit for pattern, limit in MEMBER_RULES if pattern.fullmatch(name)), None)
 
 
-def _extract(stream, incoming: Path) -> tuple[dict, dict[str, bytes]]:
+def _extract(stream, incoming: Path, begun=lambda: None) -> tuple[dict, dict[str, bytes]]:
     """Read the archive member by member. Only regular files with an allowed
     name and size are taken, none twice, and the manifest must come last and
-    list exactly what arrived. Raises ValueError for anything else."""
+    list exactly what arrived. Raises ValueError for anything else. `begun` is
+    called when the first member arrives."""
     names, texts, total, manifest = [], {}, 0, None
     with tarfile.open(fileobj=stream, mode="r|") as archive:
+        begun()  # opening it read the first member's header
         for member in archive:
             if manifest is not None:
                 raise ValueError("a member follows the manifest")
