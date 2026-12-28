@@ -8,6 +8,10 @@
 {%- endif %}
 {# A Daily Overview hand-off token goes with the first accepted send only. #}
 {% if clear_daily_action %}<input type="hidden" id="chat-daily-action" name="daily_action" value="" hx-swap-oob="true">{% endif %}
+{# The chat's project was deleted: the message went without it, and the chat is about none now
+   (chat_messages.html). Beside the turn, not in it: the finished turn takes the place of all it held. #}
+{% if project_gone_note %}<p class="chat-project-gone" data-project-gone-note>{{ project_gone_note }}</p>
+<input type="hidden" id="chat-project-context" name="project" value="" hx-swap-oob="true"><div id="chat-project-badge" hidden hx-swap-oob="true"></div>{% endif %}
 {# data-command-turn: a Hermes command answered in its own words (/context), which its history never shows. #}
 <div class="agent-turn" data-stream-url="/chat/stream?job={{ job_id }}"{% if elapsed_ms %} data-elapsed-ms="{{ elapsed_ms }}"{% endif %}{% if reload_history %} data-reload-history{% endif %}{% if command_turn %} data-command-turn{% endif %}{% if owner_turn %} data-owner-turn{% endif %}>
   {# What a message sent while this chat's run was in progress did (Hermes's busy_input_mode). #}

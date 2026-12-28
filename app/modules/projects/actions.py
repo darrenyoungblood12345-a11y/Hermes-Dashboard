@@ -122,7 +122,7 @@ def project_delete(
     expect: str = Form(""), shown_at: float = Form(0.0),
 ):
     from app.routers.partials_projects import render_project_removed
-    from app.services.projects import delete_project, list_projects
+    from app.services.projects import delete_project, last_deleted_at, list_projects
 
     # Home/Hermes: focus goes to the next project's row, or after the last one
     # to the list. list_projects sorts by file name, so this finds it also when
@@ -155,6 +155,10 @@ def project_delete(
         response.headers["HX-Retarget"] = "closest .modal-backdrop"
         response.headers["HX-Reswap"] = "outerHTML"
         response.headers["HX-Trigger"] = "projects-changed"
+        # A chat about the project on the same page keeps it when it only
+        # changed, and lets go of it when it is another one by now: made under
+        # its slug after a delete that is newer than the chat's page (chat.js).
+        response.headers["X-Project-Deleted-At"] = str(last_deleted_at(slug))
         return response
     return _render_projects(request, scope="full" if scope == "full" else "condensed",
                             focus_project=following, focus_list=following is None)

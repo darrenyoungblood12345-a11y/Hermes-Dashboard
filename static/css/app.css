@@ -1322,7 +1322,7 @@ summary.card-title > h2 { display: inline; margin: 0; font: inherit; letter-spac
 .run-stop-btn { border-color: var(--danger-line); background: var(--danger-dim); color: var(--red); }
 .run-stop-btn:hover:not(:disabled) { background: rgba(251, 44, 54, 0.24); }
 .run-stop-icon { font-size: var(--fs-xs); vertical-align: 1px; }
-.run-busy-note { margin: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.run-busy-note, .chat-project-gone { margin: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-xs); }
 .agent-run-panel[data-state="stopped"] .run-state { color: var(--text-muted); }
 .agent-run-panel[data-state="stopped"] .agent-run-summary { border-left-color: var(--text-faint); }
 

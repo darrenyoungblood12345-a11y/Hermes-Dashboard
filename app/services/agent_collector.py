@@ -68,8 +68,8 @@ EXCLUDED_SKILL_DIRS = frozenset((
 ))
 MEMORY_FILES = ("MEMORY.md", "USER.md")
 # The largest state.db the dashboard takes (agent_sync.MAX_DB_BYTES), and what
-# stays free in the temp folder (RAM, on some machines) while it is copied:
-# more (--keep-free) when that is on the dashboard's own disk.
+# stays free in the temp folder (RAM, on some machines) while it is copied.
+# The dashboard says itself how much a copy on its own disk may take (--room).
 MAX_DB_BYTES = 1024 ** 3
 MIN_FREE_BYTES = 256 * 1024 * 1024
 MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -120,11 +120,25 @@ _SECRET_SHAPES = (
 # A bearer token that was wrapped onto the line after its "Bearer". What stands
 # there can as well be a line of its own ("WWW-Authenticate: Bearer" ends one),
 # so only what is hardly anything else counts: a long word with a digit in it,
-# or a very long one, that is no path and no label. The dashboard's own
-# redactor goes by this too (chat_redaction).
-WRAPPED_BEARER = re.compile(
-    r"(?i)(\bbearer[ \t]*\r?\n[ \t]*)(?!(?:~|\.\.?)?/)(?=[0-9._~+/-]*[a-z])"
-    r"(?:(?=[a-z._~+/-]*[0-9])[a-z0-9._~+/-]{16,}|[a-z0-9._~+/-]{32,})=*(?![a-z0-9._~+/=:(@-])"
+# a shorter one that has the line to itself, or a very long one, that is no
+# path and no label. After "Authorization: Bearer", which only a request that
+# sends one has, any such word that has a digit or the line to itself does, but
+# for a job's id in `hermes cron list` ("c6a607c1e0c8 [active]").
+_NO_PATH = r"(?!(?:~|\.\.?)?/)(?=[0-9._~+/-]*[a-z])"
+_HAS_DIGIT = r"(?=[a-z._~+/-]*[0-9])"
+_WORD_ENDS = r"=*(?![a-z0-9._~+/=:(@-])"
+_LINE_ENDS = r"(?=[\"']|[\\,;)}]*[ \t]*(?:\r?\n|\Z))"  # or the quotes it stands in
+_NEXT_LINE = r"[ \t]*\\?\r?\n[ \t]*"
+_WRAPPED_BEARER = re.compile(
+    r"(?i)(\bbearer" + _NEXT_LINE + ")" + _NO_PATH + "(?:"
+    + _HAS_DIGIT + r"[a-z0-9._~+/-]{16,}" + _WORD_ENDS
+    + "|" + _HAS_DIGIT + r"[a-z0-9._~+/-]{8,}" + _WORD_ENDS + _LINE_ENDS
+    + r"|[a-z0-9._~+/-]{32,}" + _WORD_ENDS + ")"
+)
+_WRAPPED_HEADER = re.compile(
+    r"(?i)(authorization[\"']?[ \t]*[:=][ \t]*[\"']?bearer" + _NEXT_LINE + ")" + _NO_PATH
+    + "(?:" + _HAS_DIGIT + r"[a-z0-9._~+/-]{6,}" + _WORD_ENDS + r"(?![ \t]*\[)"
+    + r"|[a-z0-9._~+/-]{6,}" + _WORD_ENDS + _LINE_ENDS + ")"
 )
 # Everything before the host: user:password, a token alone, a password
 # with an @ in it.
@@ -350,11 +364,13 @@ def _attach(con, source):
         return stamp
 
 
-def _copy_budget(folder, keep_free=MIN_FREE_BYTES):
-    """The bytes the copy made in *folder* may grow to. A third of the room
-    there: rebuilding it (VACUUM) takes a second copy and a journal, each
-    about its size."""
-    return max(0, min(MAX_DB_BYTES, (shutil.disk_usage(str(folder)).free - keep_free) // 3))
+def _copy_budget(folder, room=None):
+    """The bytes the copy made in *folder* may grow to. A third of *room*, or
+    of what is free there: rebuilding it (VACUUM) takes a second copy and a
+    journal, each about its size."""
+    if room is None:
+        room = shutil.disk_usage(str(folder)).free - MIN_FREE_BYTES
+    return max(0, min(MAX_DB_BYTES, room // 3))
 
 
 def _is_full(error):
@@ -362,7 +378,7 @@ def _is_full(error):
     return "is full" in str(error)
 
 
-def snapshot_db(source, dest, keep_free=MIN_FREE_BYTES):
+def snapshot_db(source, dest, room=None):
     """Copy the wanted tables of the live state.db into a new database at
     *dest*, as one read transaction sees them. The source is opened read-only
     and never written; the copy has no write-ahead log of its own.
@@ -375,7 +391,7 @@ def snapshot_db(source, dest, keep_free=MIN_FREE_BYTES):
     A copy that would outgrow _copy_budget is given up on as it is written:
     the source's own size says little (its search index isn't copied)."""
     source = Path(source).resolve()
-    budget = _copy_budget(Path(dest).resolve().parent, keep_free)
+    budget = _copy_budget(Path(dest).resolve().parent, room)
     con = sqlite3.connect(Path(dest).resolve().as_uri(), uri=True, isolation_level=None, timeout=5)
     try:
         con.execute("PRAGMA main.secure_delete = ON")
@@ -463,8 +479,16 @@ def _scrub_shapes(text):
     """Text with what looks like a secret wherever it stands replaced."""
     for shape in _SECRET_SHAPES:
         text = shape.sub(SET, text)
-    text = WRAPPED_BEARER.sub(r"\1" + SET, text)
+    text = scrub_wrapped_bearer(text, SET)
     return _URL_USERINFO.sub(r"\1" + SET + "@", text)
+
+
+def scrub_wrapped_bearer(text, replacement):
+    """The bearer tokens that stand on the line after their "Bearer", replaced.
+    The dashboard's own redactor goes by this too (chat_redaction)."""
+    for shape in (_WRAPPED_BEARER, _WRAPPED_HEADER):
+        text = shape.sub(r"\1" + replacement, text)
+    return text
 
 
 def _is_secret(name, text, start):
@@ -671,17 +695,17 @@ def _part(parts, name, collect):
         parts[name] = "error: %s" % (scrub_text(str(error))[:200] or type(error).__name__)
 
 
-def _collect_db(home, fingerprint, have, archive, keep_free):
+def _collect_db(home, fingerprint, have, archive, scratch, room):
     if not fingerprint:
         raise FileNotFoundError("state.db")
     if have and have == fingerprint:
         return "unchanged"
     # SQLite fills the empty file mkstemp made, readable by this user only:
     # one it created itself would be as open as the umask (0644 in /tmp).
-    handle, temp = tempfile.mkstemp(prefix="hermes-mirror-", suffix=".db")
+    handle, temp = tempfile.mkstemp(prefix="hermes-mirror-", suffix=".db", dir=scratch)
     os.close(handle)
     try:
-        snapshot_db(home / "state.db", temp, keep_free)
+        snapshot_db(home / "state.db", temp, room)
         archive.add_file("state.db", temp)
     finally:
         for leftover in (temp, temp + "-journal"):
@@ -805,16 +829,18 @@ def _collect_env_keys(home, archive):
     archive.add_bytes("env_keys.json", json.dumps(env_key_names(text)).encode("utf-8"))
 
 
-def collect(home, out, hermes="", have_db="", have_cli="", keep_free=MIN_FREE_BYTES):
+def collect(home, out, hermes="", have_db="", have_cli="", scratch=None, room=None):
     """Write the archive for the Hermes home at *home* to *out*; the manifest
-    goes last, so an archive that has one is whole."""
+    goes last, so an archive that has one is whole. The database's temporary
+    copy is made in *scratch* (else the temp folder) and takes no more than
+    *room* bytes with all it needs (else by what is free there)."""
     home = Path(home)
     archive = Archive(out)
     parts = {}
     # As it was before the copy: a row written while the rest is collected
     # must show as a change to the next collection, not as already sent.
     fingerprint = db_fingerprint(home)
-    _part(parts, "state.db", lambda: _collect_db(home, fingerprint, have_db, archive, keep_free))
+    _part(parts, "state.db", lambda: _collect_db(home, fingerprint, have_db, archive, scratch, room))
     _part(parts, "config.yaml", lambda: _collect_config(home, archive))
     _part(parts, "memories", lambda: _collect_memories(home, archive))
     _part(parts, "skills", lambda: _collect_skills(home, archive))
@@ -845,14 +871,15 @@ def main(argv=None, out=None):
     parser.add_argument("--hermes", default="")
     parser.add_argument("--have-db", default="")
     parser.add_argument("--have-cli", default="")
-    parser.add_argument("--keep-free", type=int, default=MIN_FREE_BYTES)
+    parser.add_argument("--scratch")
+    parser.add_argument("--room", type=int)
     args = parser.parse_args(argv)
     home = Path(os.path.expanduser(args.home))
     if not home.is_dir():
         sys.stderr.write("No Hermes home at %s\n" % home)
         return 2
     hermes = os.path.expanduser(args.hermes) if args.hermes else ""
-    collect(home, out or sys.stdout.buffer, hermes, args.have_db, args.have_cli, args.keep_free)
+    collect(home, out or sys.stdout.buffer, hermes, args.have_db, args.have_cli, args.scratch, args.room)
     return 0
 
 

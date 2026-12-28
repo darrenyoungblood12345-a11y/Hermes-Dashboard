@@ -97,6 +97,8 @@
            from the saved project on every send, so a task ticked or edited on
            this page since it loaded reaches Hermes as it is now. #}
         <input type="hidden" id="chat-project-context" name="project" value="{{ active_project.slug if active_project else '' }}">
+        {# When it was read: another project made under its slug since is not the one this chat is about. #}
+        <input type="hidden" id="chat-project-seen" name="project_seen" value="{{ active_project.shown_at if active_project else 0 }}">
         <input type="hidden" id="chat-daily-action" name="daily_action" value="{{ daily_action }}">
         <div class="chat-command-wrap">
           {# tabindex=-1: focus stays in the input and the arrow keys move through

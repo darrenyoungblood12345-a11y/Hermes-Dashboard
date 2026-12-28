@@ -1,6 +1,6 @@
 """The room on the dashboard's disk, shared by what writes a lot to it: chat
 uploads (chat_files), mirror pulls (agent_sync) and profile exports
-(hermes_side_commands).
+(hermes_side_commands). Each measures the disk of the folder it writes into.
 
 Hermes's state.db and the dashboard's own store are on that disk too, so
 MIN_FREE_BYTES stays free whatever is written. The room is given out one
@@ -12,7 +12,9 @@ minutes, both in the export's folder), so the room it was let in by is held
 for it (hold) until it is measured again, and every writer's room_for leaves
 that room alone. Its folder is measured against that room while it runs
 (over_hold), and an export that writes more is stopped: the room held is
-all the room it gets. The dashboard is one process; its handlers and pulls
+all the room it gets. The temporary copy a mirror of a local folder starts
+with is made by another program too, and held for the same way (agent_sync).
+The dashboard is one process; its handlers and pulls
 use threads.
 """
 import os
@@ -77,13 +79,19 @@ def _held_bytes() -> int:
     return sum(max(0, size - _bytes_in(folder)) for folder, size in _held.items())
 
 
-def room_for(path, size: int, promised: int = 0) -> bool:
-    """Whether *size* more bytes fit on the disk *path* is on, leaving
+def spare(path, promised: int = 0) -> int:
+    """The bytes that may still be written to the disk *path* is on, leaving
     MIN_FREE_BYTES free over *promised* (bytes already given to writers that
     have yet to write them: the unfinished uploads) and over the room held
-    for a writer still writing (hold). Call it under space_lock, with the
-    write it is for."""
+    for a writer still writing (hold). Below 0 when less than that is free.
+    Call it under space_lock, with the write or the hold it is for."""
     # The holds first, then the disk: what an export writes in between is
     # counted twice, never missed.
     held = _held_bytes()
-    return shutil.disk_usage(path).free - promised - held - size >= MIN_FREE_BYTES
+    return shutil.disk_usage(path).free - promised - held - MIN_FREE_BYTES
+
+
+def room_for(path, size: int, promised: int = 0) -> bool:
+    """Whether *size* more bytes fit on that disk (spare). Call it under
+    space_lock, with the write it is for."""
+    return spare(path, promised) >= size
