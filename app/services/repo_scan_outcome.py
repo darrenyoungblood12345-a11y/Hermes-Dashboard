@@ -21,8 +21,10 @@ change what the files and GitHub say of them.
   fix" writes its pull request into the same file). What it left: the repos
   still waiting whose last push is older than its start, so a push made after
   a scan doesn't read as a scan that stopped early. GitHub only tells of a
-  repo's last push: where that is newer than the start and the run may have
-  had to scan the repo as it was before, nothing is counted.
+  repo's last push: where that is newer than the start, the run may have had
+  to scan the repo as it was before. Then, and where a report can be this
+  run's or the one's before it, the run is judged by the most it can have done
+  and by the least: it is called short, or finished, only when both say so.
 """
 import json
 import re
@@ -40,6 +42,9 @@ RUN_MAX_S = 3 * 3600
 # time written to the minute is up to this much before the scan was made.
 SCANNED_AFTER_S = 120
 MINUTE_S = 60
+# A time written to the whole second, and a file's, are up to this much before
+# the moment they are of.
+CLOCK_S = 2
 # A run whose session state.db doesn't show is the one seen before when both
 # began within this long: when it began is reckoned from its age then.
 SAME_START_S = 5
@@ -223,17 +228,26 @@ def _done_in(run: dict, repo: dict) -> bool | None:
 def _record(run: dict) -> tuple[frozenset[str], frozenset[str]] | None:
     """The repos the run picked, and those of them it says it has scanned, as
     the procedure keeps them in its lock ("picked", "scanned"). The lock is the
-    run's when it was taken while it ran. None when it isn't, or has no such
-    record."""
+    run's when it was taken while it ran and written since it began: another
+    Hermes home's scans can share the scans folder, and no history here tells
+    of those. A time to the minute can be up to one before the run took it;
+    one to the second is not from before it began. None when it isn't the
+    run's, or has no such record."""
+    path = repos.REPO_SCANS_DIR / LOCK_NAME
     try:
-        lock = json.loads((repos.REPO_SCANS_DIR / LOCK_NAME).read_text())
+        lock, written_at = json.loads(path.read_text()), path.stat().st_mtime
     except (OSError, ValueError):
         return None
     if not isinstance(lock, dict) or not isinstance(lock.get("picked"), list):
         return None
-    taken_at = timestamp(lock.get("started_at"))
-    if taken_at is None or not (max(run["before"], run["started_at"] - MINUTE_S) <= taken_at <= run["ended_at"]):
+    taken_at, let_go_at = timestamp(lock.get("started_at")), timestamp(lock.get("finished_at"))
+    if taken_at is None or written_at < run["started_at"] - CLOCK_S:
         return None
+    since = run["started_at"] - (MINUTE_S if taken_at % MINUTE_S == 0 else CLOCK_S)
+    if not max(run["before"], since) <= taken_at <= run["ended_at"]:
+        return None
+    if let_go_at is not None and let_go_at > run["ended_at"] + SCANNED_AFTER_S:
+        return None  # by a scan that was still at it when this run was over
     picked, scanned = (frozenset(name for name in names if isinstance(name, str)) if isinstance(names, list)
                        else frozenset() for names in (lock["picked"], lock.get("scanned")))
     return picked, picked & scanned
@@ -241,12 +255,18 @@ def _record(run: dict) -> tuple[frozenset[str], frozenset[str]] | None:
 
 def _counts(listing: dict, run: dict | None) -> dict | None:
     """What a run (_bounds) got done and left: `done` repos it scanned, `left`
-    that still wait, and `planned`, how many it had to scan: as many as it
-    says it picked (_record), or as can be told without that (_planned). A repo
-    this process has seen it scan or leave stays so, whatever is pushed or
-    scanned later. None when that can't be told: its start isn't known, GitHub
-    can't say which repos wait, a scan can be this run's or the one's before
-    it, or a repo that was pushed to since may have waited before that too."""
+    that still wait, `planned`, how many it had to scan: as many as it says it
+    picked (_record), or as can be told without that (_planned), and `stopped`,
+    whether it left some of those. A repo this process has seen it scan or
+    leave stays so, whatever is pushed or scanned later.
+
+    Without a record two things can be in doubt: a scan can be this run's or
+    the one's before it (`maybe` counts those), and a repo that was pushed to
+    since may have waited before that too. `stopped` is then what the most the
+    run can have done and the least agree on, None when they don't (`why`
+    says for what doubt), and `planned` None unless they agree on that.
+    None when nothing can be told: its start isn't known, or GitHub can't say
+    which repos wait."""
     global _seen
     if run is None:
         return None
@@ -267,17 +287,30 @@ def _counts(listing: dict, run: dict | None) -> dict | None:
     _seen = run["id"], run["started_at"], done, left
     if record is not None:
         picked, scanned = record
-        return {"done": len(scanned | (picked & done)), "left": len(left), "planned": len(picked)}
-    planned = _planned(len(done), len(left), run["started_at"])
-    if planned is not None and len(done) >= planned:
-        # All it can be told to have had to do. Not so when it could have done more.
-        limit = repos.scan_limit(run["started_at"]) or repos.OLD_SCANS_PER_RUN
-        pushed_since = [name for name, pushed_at in waiting.items() if name not in left and pushed_at is not None]
-        if len(done) < limit and pushed_since:
-            return None
-    if None in found.values():
-        return None
-    return {"done": len(done), "left": len(left), "planned": planned}
+        by_it = len(scanned | (picked & done))
+        return {"done": by_it, "left": len(left), "planned": len(picked), "stopped": by_it < len(picked),
+                "maybe": 0, "why": None}
+    maybe = frozenset(name for name, scanned in found.items() if scanned is None) - done
+    pushed_since = frozenset(name for name, pushed_at in waiting.items() if pushed_at is not None) - left
+    most = _planned(len(done | maybe), len(left - maybe), run["started_at"])
+    least = _planned(len(done), len(left | pushed_since), run["started_at"])
+    early = _stopped(len(done | maybe), most), _stopped(len(done), least)
+    stopped = True if early[0] else False if early[1] is False else None
+    exact = not maybe and most == least
+    return {
+        "done": len(done), "left": len(left if exact else left | pushed_since),
+        "planned": most if exact else None, "stopped": stopped, "maybe": len(maybe),
+        "why": None if stopped is not None else "pushed" if early[0] is False and pushed_since else
+               "before" if early[0] is False else "limit",
+    }
+
+
+def _stopped(done: int, planned: int | None) -> bool | None:
+    """Whether a run that did so many of so many stopped early, None when that
+    can't be told (_planned)."""
+    if planned is None:
+        return True if done < repos.SCANS_PER_RUN else None
+    return done < planned
 
 
 def _planned(done: int, left: int, started_at: float) -> int | None:
@@ -300,8 +333,8 @@ def judge(now: float, scan_jobs: list[dict], runs: list[dict] | None, listing: d
           died_started_at: float | None = None) -> dict | None:
     """How the last scan ended, None when Hermes has no scan run on record.
     `kind` is "finished", "failed" (with `failure`), "short" (it ended
-    without an error but left repos it had to scan), "unsure" (it left some,
-    and may have had to: how many it was to take isn't known), "ending" (a run of
+    without an error but left repos it had to scan), "unsure" (it may have:
+    see _counts), "ending" (a run of
     `job_id` whose session has only just closed: how it ended is yet to be
     recorded) or "died" (no end of it is on record: its session closed longer
     ago than that, or a scan that started at `died_started_at` left its lock
@@ -325,32 +358,31 @@ def judge(now: float, scan_jobs: list[dict], runs: list[dict] | None, listing: d
     started_at = session["started_at"] if session else None
     counts = _counts(listing, _bounds(session, started_at, run["ended_at"], scan_jobs, runs) if session else None)
     failure = _failure(run, now)
-    stopped = _stopped_early(counts) if counts else False
+    stopped = counts["stopped"] if counts else False
     kind = "failed" if failure else "unsure" if stopped is None else "short" if stopped else "finished"
     return {"kind": kind, "started_at": started_at, "ended_at": run["ended_at"], "failure": failure, "counts": counts}
 
 
-def _stopped_early(counts: dict) -> bool | None:
-    """Whether a run with these counts left repos it had to scan, None when
-    that can't be told (_planned)."""
-    if counts["planned"] is None:
-        return True if counts["done"] < repos.SCANS_PER_RUN else None
-    return counts["done"] < counts["planned"]
-
-
 def _scanned(counts: dict) -> str:
+    done, maybe = counts["done"], counts["maybe"]
     if counts["planned"] is None:
-        return f"{counts['done']} {'repo' if counts['done'] == 1 else 'repos'} scanned, {counts['left']} still waiting"
+        many = f"{done} {'or' if maybe == 1 else 'to'} {done + maybe}" if maybe else str(done)
+        return f"{many} {'repo' if many == '1' else 'repos'} scanned, {counts['left']} still waiting"
     return f"{counts['done']} of {counts['planned']} {'repo' if counts['planned'] == 1 else 'repos'} scanned"
 
 
 def message(outcome: dict, now: float) -> str:
     """The note's sentence for a scan that didn't end well, or may not have
     (`kind` failed, short, died or unsure)."""
+    doubts = {
+        "limit": "it isn't known how many repos this scan was to take",
+        "pushed": "one that waits was pushed to since, so it isn't known whether this scan left it",
+        "before": "it isn't known whether this scan or the one before it did all of those",
+    }
     counts = outcome["counts"]
     if outcome["kind"] == "died":
         began = clock(outcome["started_at"], now)
-        if counts and counts["planned"] != 0 and not _stopped_early(counts):
+        if counts and counts["planned"] != 0 and not counts["stopped"]:
             # It got through its repos, or may have, and then went without a word.
             return f"The scan that started at {began} has no end on record · {_scanned(counts)}."
         scanned = f" · {_scanned(counts)}" if counts and counts["planned"] != 0 else ""
@@ -359,8 +391,7 @@ def message(outcome: dict, now: float) -> str:
     if outcome["kind"] == "short":
         return f"Scan ended at {at} with {_scanned(counts)}. Hermes reported no error."
     if outcome["kind"] == "unsure":
-        return (f"Scan ended at {at} · {_scanned(counts)}. Hermes reported no error, but it isn't known how many "
-                "repos this scan was to take.")
+        return f"Scan ended at {at} · {_scanned(counts)}. Hermes reported no error, but {doubts[counts['why']]}."
     failure = outcome["failure"]
     if failure["usage"]:
         why = "Codex usage limit reached" if failure["codex"] else "the model's usage limit was reached"
@@ -372,7 +403,7 @@ def message(outcome: dict, now: float) -> str:
         return f"Scan stopped early at {at} · {why}."
     if counts["planned"] == 0:
         return f"Scan failed at {at} · {why}."
-    if not _stopped_early(counts):
+    if not counts["stopped"]:
         return f"Scan ended with an error at {at} · {_scanned(counts)} · {why}."
     return f"Scan stopped early at {at} · {_scanned(counts)} · {why}."
 
@@ -381,7 +412,7 @@ def finished_message(outcome: dict | None, now: float) -> str:
     """The note's sentence for a scan that ended well, as the page saw."""
     counts = outcome["counts"] if outcome and outcome["kind"] == "finished" else None
     at = clock(outcome["ended_at"] if counts else now, now)
-    if counts and counts["done"]:
+    if counts and counts["done"] and counts["planned"] is not None:
         return f"Scan finished at {at} · {_scanned(counts)}."
     return f"Scan finished at {at} · the list shows what it found."
 

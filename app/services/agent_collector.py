@@ -140,6 +140,25 @@ _WRAPPED_HEADER = re.compile(
     + "(?:" + _HAS_DIGIT + r"[a-z0-9._~+/-]{6,}" + _WORD_ENDS + r"(?![ \t]*\[)"
     + r"|[a-z0-9._~+/-]{6,}" + _WORD_ENDS + _LINE_ENDS + ")"
 )
+# A token without a digit after a bare "Bearer" looks like a word there. One that
+# has the line to itself counts unless it is a word such a line is about; with
+# more behind it, only when it isn't made of words at all ("kQzXvBnRtYwPlMsD").
+_WRAPPED_WORD = re.compile(
+    r"(?i)(\bbearer" + _NEXT_LINE + ")" + _NO_PATH + r"([a-z0-9._~+/-]{8,}" + _WORD_ENDS + ")")
+_LINE_END = re.compile(_LINE_ENDS)
+_WORD_PARTS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_BEARER_WORDS = frozenset(
+    "a an and are at be been by can cannot could did do does for from has have in is it no none not of on or that the"
+    " this to was were with without"
+    " access account anonymous api app auth authenticate authenticated authentication authorization authorize"
+    " authorized bad basic bearer bearers client concealed connection cookie credential credentials digest error"
+    " exception expired failed failure forbidden format found grant header headers hmac hoba http https id insufficient"
+    " invalid jwt key keys login malformed method missing mutual negotiate ntlm null oauth optional password prefix"
+    " private public realm refresh refused rejected request requests required response revoked scheme schemes scope"
+    " scopes scram secret secrets security server session sha string token tokens type unauthenticated unauthorized"
+    " undefined unknown unsupported user username valid value vapid"
+    " aborted attempt cancelled completed continuing done exiting finished info retry retrying running skipped"
+    " skipping started starting status stopped stopping succeeded success traceback warning".split())
 # Everything before the host: user:password, a token alone, a password
 # with an @ in it.
 _URL_USERINFO = re.compile(r"(://)[^/\s]*@")
@@ -488,7 +507,23 @@ def scrub_wrapped_bearer(text, replacement):
     The dashboard's own redactor goes by this too (chat_redaction)."""
     for shape in (_WRAPPED_BEARER, _WRAPPED_HEADER):
         text = shape.sub(r"\1" + replacement, text)
-    return text
+
+    def _word(found):
+        alone = _LINE_END.match(text, found.end()) is not None
+        return found[1] + replacement if _is_opaque(found[2], alone) else found[0]
+    return _WRAPPED_WORD.sub(_word, text)
+
+
+def _is_opaque(word, alone):
+    """Whether *word*, on the line after a "Bearer", is a token and not text.
+    One with a digit is for the shapes above to say."""
+    if any(char.isdigit() for char in word):
+        return False
+    parts = _WORD_PARTS.findall(word)
+    if all(part.lower() in _BEARER_WORDS for part in parts):
+        return False
+    # Letters by chance come in ones between the capitals; words have two or more, and seldom sixteen.
+    return alone or (len(word) >= 16 and any(not 2 <= len(part) < 16 for part in parts))
 
 
 def _is_secret(name, text, start):

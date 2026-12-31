@@ -351,7 +351,8 @@ def _require_room(conn, size: int) -> None:
         raise NoRoom(f"The board is full: it holds {chat_files.human_size(BOARD_BYTES)} of cards and comments "
                      "at most. Delete the cards you no longer need, archived ones too, then try again.")
     with disk_space.space_lock:
-        room = disk_space.room_for(dashboard_db.DB_PATH, size + WRITE_MARGIN_BYTES, chat_files.promised_bytes())
+        room = disk_space.room_for(dashboard_db.DB_PATH, size + WRITE_MARGIN_BYTES,
+                                   chat_files.promised_bytes(dashboard_db.DB_PATH))
     if not room:
         raise NoRoom(f"The disk is nearly full: {chat_files.human_size(disk_space.MIN_FREE_BYTES)} has to stay "
                      "free for Hermes's history and the dashboard's own store, so the board can't take this. "

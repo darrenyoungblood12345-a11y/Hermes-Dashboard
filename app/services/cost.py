@@ -991,6 +991,12 @@ def _outage_note(outages: list, doubtful: bool = False) -> str:
     return f"The receiver {was} unreachable {times} in this period, last {span}; {lost}."
 
 
+def _untracked_note(since_at: float) -> str:
+    """The card's words for a period that began before there was a receiver."""
+    since = datetime.fromtimestamp(since_at).astimezone().strftime("%b %d %H:%M %Z")
+    return f"The receiver has listened since {since}, after this period began; usage sent before then was not recorded."
+
+
 # A project's upload of its threads' totals is late after this many of the
 # intervals it said it comes at. Its project is taken to be retired, not late,
 # once another project's upload came this long after its last: when every
@@ -1137,6 +1143,13 @@ def _claude_cloud_card(period: str) -> dict | None:
                 for table in ("claude_cloud_outages", "claude_cloud_doubtful_gaps")
             ]
             gap = " ".join(filter(None, [_outage_note(outages), _outage_note(doubtful, doubtful=True)]))
+            # Since when there has been a receiver at all. The first good
+            # check of a new one says nothing of the hours before it. "All"
+            # begins before any: its line says since when there is usage. A
+            # store from a receiver without the table doesn't tell.
+            since_at = (db.execute("SELECT MIN(started_at) FROM claude_cloud_tracking").fetchone()[0]
+                        if "claude_cloud_tracking" in tables else None)
+            untracked = since_at is not None and 0 < start < since_at
             # Each project that uploads its threads' totals, and those whose
             # upload has stopped coming (a store from a receiver without the
             # table has none).
@@ -1153,7 +1166,8 @@ def _claude_cloud_card(period: str) -> dict | None:
                 # holds none of it, as an import from before it (_external_agent_card).
                 elif arrived_at < start:
                     awaited.append((project, arrived_at))
-            lead = " ".join(filter(None, [down.strip(), gap, failed_check.strip(), _late_upload_note(late),
+            lead = " ".join(filter(None, [down.strip(), gap, failed_check.strip(),
+                                          _untracked_note(since_at) if untracked else "", _late_upload_note(late),
                                           _partial_upload_note(partial), _awaited_upload_note(awaited)]))
             if not totals or not totals[0]:
                 card["note"] = " ".join(filter(None, [
@@ -1172,11 +1186,12 @@ def _claude_cloud_card(period: str) -> dict | None:
                 card["last_import"] = datetime.fromtimestamp(received_at).astimezone().strftime("%b %d %H:%M %Z")
             # With the receiver silent, or its latest check failed, or down
             # for a while in the period, or maybe down (one check failed, and
-            # the next was good), a period that shows nothing may only
+            # the next was good), or not there yet when the period began, a
+            # period that shows nothing may only
             # lack what was sent meanwhile, or what a project's next upload
             # brings: unconfirmed, not "No activity".
             card["coverage_complete"] = not (silent or failed_check or outages or doubtful or late or partial
-                                             or awaited)
+                                             or awaited or untracked)
             card.update(dict(db.execute(PERIOD_USAGE_SQL, (CLAUDE_CLOUD_AGENT, start, end)).fetchone()))
             latest = db.execute("""
                 SELECT s.title, s.project_path FROM claude_cloud_sessions s

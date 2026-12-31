@@ -41,6 +41,7 @@ from app import cache
 from app.agent_context import Agent
 from app.agents import UnknownAgent, get_agent, mirror_agents
 from app.cli import state_schema
+from app.config import DASHBOARD_DATA_DIR, HERMES_HOME
 from app.services import agent_collector, chat_files, disk_space, mirror_config
 from app.services.chat_redaction import redact_sensitive_text
 from app.services.sessions_stats import humanize_ago
@@ -74,6 +75,10 @@ MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = MAX_DB_BYTES + 512 * 1024 * 1024
 MAX_MEMBERS = 5000
 ERROR_CHARS = 200
+# What a pull makes, replaces and clears in the mirror's folder, and how the
+# folder of its temporary copy is named.
+MADE_HERE = frozenset(("incoming", "snapshots", "home", "home.next"))
+SCRATCH_PREFIX = "hermes-mirror-pull-"
 
 _SEGMENT = r"(?!\.{1,2}/)[^/\\\x00]{1,200}"
 # name pattern -> the largest size a member with that name may have.
@@ -121,6 +126,10 @@ class NoRoom(SyncError):
     """The disk has no room for the copy: no other host would change that."""
 
 
+class NoDatabase(SyncError):
+    """What was sent has no session database to read, and no last copy has one."""
+
+
 def _no_room_error() -> OSError:
     return OSError(errno.ENOSPC, "no room on the disk over its reserve")
 
@@ -128,7 +137,7 @@ def _no_room_error() -> OSError:
 def _room_for(path: Path, size: int) -> bool:
     """Whether *size* bytes fit on *path*'s disk over the reserve and the
     room promised to unfinished chat uploads. Call under disk_space.space_lock."""
-    return disk_space.room_for(path, size, chat_files.promised_bytes())
+    return disk_space.room_for(path, size, chat_files.promised_bytes(path))
 
 
 # --- state ------------------------------------------------------------------
@@ -275,10 +284,6 @@ def sync_agent(agent: Agent, force: bool = False) -> dict:
             # instead of every page load trying again.
             state["error"] = f"unexpected error: {error}"[:ERROR_CHARS]
             logger.exception("Syncing %s failed unexpectedly", agent.label)
-        finally:
-            _let_go(_scratch(root))
-            for folder in (root / "incoming", _scratch(root)):
-                shutil.rmtree(folder, ignore_errors=True)
         state["attempted_at"] = time.time()
         state["duration_s"] = round(state["attempted_at"] - started, 2)
         _write_state(agent, state)
@@ -352,31 +357,82 @@ def _attempts(agent: Agent, args: list[str]) -> list[tuple[str, list[str], bool]
     return [(host, ssh_command(agent, host, options, args), True) for host, options in agent.hosts]
 
 
-def _scratch(root: Path) -> Path:
-    """Where a pull of a local folder has the collector make its temporary
-    copy of the database: beside the copy it becomes. In the temp folder it
-    could be on any disk, the chat uploads' too, whose room it then took."""
-    return root / "scratch"
+def _source_home(agent: Agent) -> Path:
+    """The local folder a mirror copies, as the collector finds it: its "~"
+    is this user's home."""
+    return Path(os.path.expanduser(agent.source_dir))
 
 
-def _room_for_scratch(agent: Agent, scratch: Path) -> int:
-    """Make the folder, and hold room on its disk for the temporary copy and
-    all that making it takes (disk_space.hold): uploads and other pulls leave
-    that alone until the copy is made (_receive lets go of it). Answers the
-    bytes held, which are all the collector may take."""
-    shutil.rmtree(scratch, ignore_errors=True)
-    scratch.mkdir(mode=0o700)
+def _check_apart(agent: Agent) -> None:
+    """Refuse a local folder inside what a pull clears of the mirror's own."""
+    try:
+        inside = _source_home(agent).resolve().relative_to(_root(agent).resolve()).parts[:1]
+    except ValueError:
+        return
+    if inside and (inside[0] in MADE_HERE or inside[0].startswith(SCRATCH_PREFIX)):
+        raise SyncError(f"its source_dir is inside the folder of its own copies ({_root(agent) / inside[0]}): "
+                        "move that Hermes home elsewhere")
+
+
+def _source_size(home: Path) -> int | None:
+    """What the source's state.db holds with its log, None when that can't be
+    told: a file that is there and can't be looked at isn't an empty one."""
+    database = os.path.realpath(home / "state.db")
     size = 0
-    for name in ("state.db", "state.db-wal"):
-        with contextlib.suppress(OSError):
-            size += (agent.source_dir / name).stat().st_size
+    for path in (database, database + "-wal"):
+        try:
+            size += os.stat(path).st_size
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return size
+
+
+def _temp_floor(temp: Path, root: Path) -> int:
+    """What the temp folder's disk keeps free: the reserve when Hermes or the
+    dashboard writes to it too, else what the collector leaves on another
+    machine's."""
+    ours = any(disk_space.same_disk(temp, kept) for kept in (root, DASHBOARD_DATA_DIR, HERMES_HOME))
+    return MIN_FREE_BYTES if ours else agent_collector.MIN_FREE_BYTES
+
+
+@contextlib.contextmanager
+def _scratch(agent: Agent):
+    """A new folder where a pull of a local folder has the collector make its
+    temporary copy of the database, with room held on its disk for that copy
+    and all that making it takes (disk_space.hold): uploads and other pulls
+    leave that alone until the copy is made (_receive lets go of it). Gives
+    the folder and the bytes held, which are all the collector may take.
+
+    It is beside the copy it becomes, or in the temp folder when that has
+    more room and the mirror's disk not enough: what arrives is a third of
+    what making it takes."""
+    size = _source_size(_source_home(agent))
     # Twice its size at most: it has part of the tables, its indexes made
     # anew. And three times that while it is rebuilt (agent_collector).
-    most = 3 * min(MAX_DB_BYTES, 2 * size + WRITE_CHUNK_BYTES)
+    copy = MAX_DB_BYTES if size is None else min(MAX_DB_BYTES, 2 * size + WRITE_CHUNK_BYTES)
+    most = 3 * copy
+    beside, temp = _root(agent), Path(tempfile.gettempdir())
+
+    def spare(folder: Path, floor: int = MIN_FREE_BYTES) -> int:
+        return disk_space.spare(folder, chat_files.promised_bytes(folder), floor)
+
+    # What a dashboard that was stopped in the middle of a pull left there.
+    for left in beside.glob(SCRATCH_PREFIX + "*"):
+        shutil.rmtree(left, ignore_errors=True)
     with disk_space.space_lock:
-        room = max(0, min(most, disk_space.spare(scratch, chat_files.promised_bytes())))
-        disk_space.hold(scratch, room)
-    return room
+        room, place = spare(beside), beside
+        if room < most and (more := spare(temp, _temp_floor(temp, beside))) > room:
+            room, place = more, temp
+        room = max(0, min(most, room))
+        folder = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=place))
+        disk_space.hold(folder, room)
+    try:
+        yield folder, room
+    finally:
+        _let_go(folder)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _let_go(scratch: Path) -> None:
@@ -392,34 +448,49 @@ def _pull(agent: Agent, state: dict, force: bool) -> dict:
             raise NoRoom(NO_ROOM)
     args = _collector_args(agent, state, force)
     if agent.source_dir:
-        scratch = _scratch(root)
-        args += ["--scratch", str(scratch), "--room", str(_room_for_scratch(agent, scratch))]
+        _check_apart(agent)  # before anything there is cleared
+    try:
+        if not agent.source_dir:
+            return _pull_from(agent, state, args)
+        with _scratch(agent) as (scratch, room):
+            return _pull_from(agent, state, [*args, "--scratch", str(scratch), "--room", str(room)], scratch)
+    finally:
+        shutil.rmtree(root / "incoming", ignore_errors=True)
+
+
+def _pull_from(agent: Agent, state: dict, args: list[str], scratch: Path | None = None) -> dict:
+    root = _root(agent)
     errors = []
     for number, (name, command, on_stdin) in enumerate(_attempts(agent, args)):
         incoming = root / "incoming"
         shutil.rmtree(incoming, ignore_errors=True)
         incoming.mkdir(mode=0o700)
         try:
-            manifest, texts = _receive(command, on_stdin, incoming)
+            manifest, texts = _receive(command, on_stdin, incoming, scratch)
         except NoRoom:
             raise
         except SyncError as error:
             errors.append(f"{name}: {error}" if len(agent.hosts) > 1 else str(error))
             continue
         options = () if agent.source_dir else agent.hosts[number][1]
-        return _publish(agent, state, incoming, manifest, texts, _came_from(agent, name, options))
+        try:
+            return _publish(agent, state, incoming, manifest, texts, _came_from(agent, name, options))
+        except NoDatabase as error:
+            # Nothing was put in place: another way to it may do better.
+            errors.append(f"{name}: {error}" if len(agent.hosts) > 1 else str(error))
     raise SyncError("; ".join(errors) or "no way to reach the agent is set up")
 
 
-def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, dict[str, bytes]]:
+def _receive(command: list[str], on_stdin: bool, incoming: Path,
+             scratch: Path | None = None) -> tuple[dict, dict[str, bytes]]:
     """Run the collector and take its archive into *incoming*. Returns the
     manifest and the members kept in memory (IN_MEMORY). The room held for a
     local folder's temporary copy is let go of once the archive begins: the
     database goes first, so its copy is made then, and the disk itself shows
     what it takes."""
-    scratch = _scratch(incoming.parent)
     # SQLite rebuilds the copy in a temp file of its own: there too.
-    env = {**os.environ, "SQLITE_TMPDIR": str(scratch)} if scratch.is_dir() else None
+    env = {**os.environ, "SQLITE_TMPDIR": str(scratch)} if scratch else None
+    begun = (lambda: _let_go(scratch)) if scratch else (lambda: None)
     with tempfile.TemporaryFile() as errors:
         stdin = open(COLLECTOR, "rb") if on_stdin else subprocess.DEVNULL
         try:
@@ -440,7 +511,7 @@ def _receive(command: list[str], on_stdin: bool, incoming: Path) -> tuple[dict, 
         stopped = False
         try:
             try:
-                received = _extract(process.stdout, incoming, lambda: _let_go(scratch))
+                received = _extract(process.stdout, incoming, begun)
                 # The padding after the archive's end mark: a collector cut
                 # off while writing it would exit with an error of its own.
                 process.stdout.read(2 * tarfile.RECORDSIZE)
@@ -696,7 +767,7 @@ def _publish(agent: Agent, state: dict, incoming: Path, manifest: dict, texts: d
         elif not carried and part not in CLI_PARTS:
             part_errors[part] = "nothing to carry over"
     if not (incoming / "state.db").is_file():
-        raise SyncError(part_errors.get("state.db") or "the agent has no session database")
+        raise NoDatabase(part_errors.get("state.db") or "the agent has no session database")
 
     _check_still_set_up(agent, came_from)
     # One past the copy in use as well as the last one recorded: with a

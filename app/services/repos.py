@@ -327,10 +327,21 @@ def scan_skill_works_elsewhere() -> bool:
             github_token() != "" and env_value(TOKEN_KEY, default / ".env") == github_token()),
         "repo-scans": lambda: one_scans,
         # Clones only. With one repo-scans there is one lock, so no scan of the
-        # other home works in them meanwhile.
+        # other home works in them meanwhile. See clones_shared_without_lock.
         "repo-cache": lambda: one_scans or _one_path(default / "repo-cache", HERMES_HOME / "repo-cache"),
     }
     return not all(shared[name]() for name in named)
+
+
+def clones_shared_without_lock() -> bool:
+    """Whether the scans of this home work in the clones of the default one,
+    ~/.hermes, while each home has a scans folder of its own, and so a lock
+    the other's scans don't see: one could check out another commit under the
+    other's review. Not before that home has scans."""
+    default = Path.home() / ".hermes"
+    return (default.resolve() != HERMES_HOME.resolve() and (default / "repo-scans").is_dir()
+            and _one_path(default / "repo-cache", HERMES_HOME / "repo-cache")
+            and not _one_path(default / "repo-scans", REPO_SCANS_DIR))
 
 
 def _one_path(one: Path, other: Path) -> bool:

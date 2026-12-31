@@ -198,11 +198,15 @@ def _sweep_stale_parts() -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def promised_bytes() -> int:
+def promised_bytes(path=None) -> int:
     """The bytes the unfinished uploads have yet to bring: room that is
     theirs already, which no other writer may take (agent_sync's pulls
     count it too). Read from the disk each time, so a restart forgets none
-    of it, and an upload that is whole or removed holds none."""
+    of it, and an upload that is whole or removed holds none. With *path*,
+    those that will take room on the disk it is on: none when the uploads
+    go to another."""
+    if path is not None and not disk_space.same_disk(FILES_DIR, path):
+        return 0
     return sum(max(0, meta["size"] - part.st_size) for _, meta, part in _unfinished())
 
 

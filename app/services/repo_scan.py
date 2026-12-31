@@ -213,13 +213,16 @@ def _lock_released_since(since: float) -> bool:
         return False
 
 
-def _lock_passed_on(began: float, ends: dict[str, float]) -> bool:
+def _lock_passed_on(began: float, ends: dict[str, float], active_at: float | None = None) -> bool:
     """Whether the lock is no longer that of the scan that began at `began`
     (a scan takes it within START_GRACE_S): the dashboard has released it, or
     a later scan has had it and ended on record since (`ends`). Released with
     no such end, it may be that scan's own doing: it is about to end. Nor is it
     passed on by what that scan itself writes into it as it goes (the repos it
-    has scanned): it still says when that scan took it."""
+    has scanned): it still says when that scan took it. Unless it was another
+    that took it so soon after: the scan had last shown itself (`active_at`)
+    before the lock was taken, and it was let go of by one whose session was
+    open all that time (_had_by_another)."""
     path = repos.REPO_SCANS_DIR / LOCK_NAME
     try:
         lock, written_at = json.loads(path.read_text()), path.stat().st_mtime
@@ -229,9 +232,20 @@ def _lock_passed_on(began: float, ends: dict[str, float]) -> bool:
         return False
     taken_at = repo_scan_outcome.timestamp(lock.get("started_at"))
     if "released_by" not in lock and taken_at is not None and taken_at <= began + START_GRACE_S:
-        return False
+        return (lock.get("running") is False and active_at is not None and active_at < taken_at
+                and _had_by_another(taken_at, written_at))
     return written_at > began + START_GRACE_S and (
         "released_by" in lock or any(ended_at >= written_at for ended_at in ends.values()))
+
+
+def _had_by_another(taken_at: float, written_at: float) -> bool:
+    """Whether a scan has a session in state.db that was open when the lock
+    was taken and has closed since the lock was last written: that scan had
+    it, not one whose session is still open."""
+    ids = [job["id"] for job in _scan_jobs(tasks.load_cron_jobs()[0])]
+    runs, _error = tasks.load_recent_cron_runs(taken_at - LOCK_STALE_AFTER_S, ids)
+    return any(run["started_at"] <= taken_at and run["ended_at"] is not None
+               and run["ended_at"] >= int(written_at) for run in runs)
 
 
 def _scan_tasks() -> tuple[list[dict], bool]:
@@ -336,7 +350,7 @@ def _signs(now: float) -> tuple[list[float], float | None]:
         idle = task.get("idle_s")
         over = (_own_ended(began, task["job_id"]) or ends.get(task["job_id"], 0) >= began
                 or (idle is not None and idle >= DEAD_IDLE_S
-                    and (live or quiet(began) or _lock_passed_on(began, ends))))
+                    and (live or quiet(began) or _lock_passed_on(began, ends, now - idle))))
         (dead if over else live).append(began)
     if lock is not None and not live:
         over = trusted and (_own_ended(lock) or (
@@ -730,6 +744,11 @@ def _start(listing: dict, run) -> dict:
     if repos.scan_skill_works_elsewhere():
         _set_note(f"No scan started: Hermes's {repos.SCAN_SKILL} skill works in ~/.hermes, and this page shows "
                   f"{repos.HOME_SHOWN}. deploy/REPO_SCAN.md says how to set it up for that home.", "warn", False)
+        return scan_state()
+    if repos.clones_shared_without_lock():
+        _set_note(f"No scan started: {repos.HOME_SHOWN}/repo-cache is the one in ~/.hermes, where that home's own "
+                  "scans work under a lock this page doesn't see. deploy/REPO_SCAN.md says what to link, or to keep "
+                  "apart.", "warn", False)
         return scan_state()
     # Looked at again: GitHub and the cron list took seconds to answer, and a
     # scheduled scan may have begun meanwhile.

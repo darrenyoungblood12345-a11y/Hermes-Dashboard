@@ -1,6 +1,8 @@
 """The room on the dashboard's disk, shared by what writes a lot to it: chat
 uploads (chat_files), mirror pulls (agent_sync) and profile exports
-(hermes_side_commands). Each measures the disk of the folder it writes into.
+(hermes_side_commands). Each measures the disk of the folder it writes into,
+and only what is written to that disk counts there (same_disk): room held on
+one disk is none of another's.
 
 Hermes's state.db and the dashboard's own store are on that disk too, so
 MIN_FREE_BYTES stays free whatever is written. The room is given out one
@@ -23,6 +25,8 @@ import threading
 from pathlib import Path
 
 MIN_FREE_BYTES = 1024 ** 3
+# Two folders whose disks have the same room left, to this much, share it.
+SAME_ROOM_BYTES = 8 * 1024 ** 2
 
 # Held while the room is measured and the bytes it was measured for are
 # written (and flushed: what sits in a buffer isn't on the disk yet).
@@ -73,22 +77,48 @@ def over_hold(folder: Path) -> int | None:
     return written if held is not None and written > held else None
 
 
-def _held_bytes() -> int:
-    """What the holds may still write: each one's bytes, less what is in its
-    folder already (the disk's free room shows those)."""
-    return sum(max(0, size - _bytes_in(folder)) for folder, size in _held.items())
+def _there(path) -> Path:
+    """*path*, or the nearest folder over it that is there: the disk it will
+    be on once it is made."""
+    path = Path(path).absolute()
+    return next((place for place in (path, *path.parents) if place.exists()), path)
 
 
-def spare(path, promised: int = 0) -> int:
+def _device(path: Path) -> int:
+    return os.stat(path).st_dev
+
+
+def same_disk(one, other) -> bool:
+    """Whether what is written to the one takes room from the other. Volumes
+    with device numbers of their own can share one disk's room (APFS, btrfs,
+    ZFS): all of them then have the same bytes free. Two disks that happen to
+    are taken for one, and so is what can't be read: room too many is left
+    alone then, never too little."""
+    one, other = _there(one), _there(other)
+    try:
+        return _device(one) == _device(other) or abs(
+            shutil.disk_usage(one).free - shutil.disk_usage(other).free) <= SAME_ROOM_BYTES
+    except OSError:
+        return True
+
+
+def _held_bytes(path) -> int:
+    """What the holds may still write to the disk *path* is on: each one's
+    bytes, less what is in its folder already (the disk's free room shows
+    those)."""
+    return sum(max(0, size - _bytes_in(folder)) for folder, size in _held.items() if same_disk(folder, path))
+
+
+def spare(path, promised: int = 0, floor: int = MIN_FREE_BYTES) -> int:
     """The bytes that may still be written to the disk *path* is on, leaving
-    MIN_FREE_BYTES free over *promised* (bytes already given to writers that
-    have yet to write them: the unfinished uploads) and over the room held
-    for a writer still writing (hold). Below 0 when less than that is free.
-    Call it under space_lock, with the write or the hold it is for."""
+    *floor* free over *promised* (bytes of that disk already given to writers
+    that have yet to write them: the unfinished uploads) and over the room
+    held there for a writer still writing (hold). Below 0 when less than that
+    is free. Call it under space_lock, with the write or the hold it is for."""
     # The holds first, then the disk: what an export writes in between is
     # counted twice, never missed.
-    held = _held_bytes()
-    return shutil.disk_usage(path).free - promised - held - MIN_FREE_BYTES
+    held = _held_bytes(path)
+    return shutil.disk_usage(path).free - promised - held - floor
 
 
 def room_for(path, size: int, promised: int = 0) -> bool:
