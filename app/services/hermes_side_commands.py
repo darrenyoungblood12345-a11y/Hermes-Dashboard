@@ -971,7 +971,7 @@ def _export_profile(name: str) -> tuple[Path, str]:
     with disk_space.space_lock:
         if _running:
             raise _ExportRefused("Export not started", EXPORT_RUNNING)
-        if not disk_space.room_for(EXPORT_DIR, room, chat_files.promised_bytes()):
+        if not disk_space.room_for(EXPORT_DIR, room, chat_files.promised_bytes(EXPORT_DIR)):
             raise _ExportRefused("Export not started", (
                 f"The disk doesn't have room for it: the {_code(name)} profile holds "
                 f"{chat_files.human_size(size)}, and Hermes copies it before packing it, so an export needs "
@@ -1017,7 +1017,7 @@ def _export_profile(name: str) -> tuple[Path, str]:
             # Measured as the disk is now, archive and all: the room held
             # for it isn't counted against it.
             disk_space.release(folder)
-            if not disk_space.room_for(EXPORT_DIR, 0, chat_files.promised_bytes()):
+            if not disk_space.room_for(EXPORT_DIR, 0, chat_files.promised_bytes(EXPORT_DIR)):
                 raise _ExportRefused("Export removed", (
                     f"The archive left less than {reserve} free on the disk, which Hermes's history and the "
                     "dashboard's own store need, so it was deleted. Free some space, then try again."))

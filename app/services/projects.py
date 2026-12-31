@@ -657,6 +657,7 @@ def _create_project(slug: str, post: frontmatter.Post, how_to_fix: str) -> None:
             _write_project(slug, post, create=True)
         except FileExistsError:
             raise _already_exists(slug, name, how_to_fix) from None
+        _record_made(slug)
 
 
 def create_project(name: str, description: str = "") -> str:
@@ -722,7 +723,7 @@ def delete_project(slug: str, expected: str | None = None, shown_at: float | Non
         if not path.is_file():
             return  # deleted elsewhere: not this delete's to record
         name = _stored_name(slug)
-        remade = shown_at is not None and last_deleted_at(slug) > shown_at
+        remade = shown_at is not None and _another_since(slug, shown_at)
         if remade or (expected is not None and name.strip() != expected.strip()):
             raise ValueError(UNSEEN_DELETE if expected == "" else STALE_DELETE.format(name=name))
         now = time.time()
@@ -757,16 +758,45 @@ def _record_deletion(ts: float, slug: str, name: str, kept_as: str) -> None:
         logger.exception("Couldn't record the delete of project %s in %s", slug, log_path)
 
 
-def _deletion_records(log_path: Path) -> list[dict]:
+def _record_made(slug: str) -> None:
+    """Append to that log that a project was made under a slug that had one
+    deleted, so it isn't taken for that one restored (_another_since). No
+    delete: it has no "ts", which every version reads those by."""
+    if not last_deleted_at(slug):
+        return
+    log_path = deleted_dir() / DELETED_LOG_NAME
     try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"made_at": time.time(), "slug": slug}) + "\n")
+    except OSError:
+        logger.exception("Couldn't record in %s that project %s was made again", log_path, slug)
+
+
+def _made_records() -> list[tuple[float, str]]:
+    """When which slugs were made again (_record_made)."""
+    made = []
+    for line in _log_lines(deleted_dir() / DELETED_LOG_NAME):
+        try:
+            record = json.loads(line)
+            made.append((float(record["made_at"]), str(record["slug"])))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return made
+
+
+def _log_lines(log_path: Path) -> list[str]:
+    try:
+        return log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return []  # nothing deleted yet
     except OSError as e:
         logger.warning("Couldn't read the project delete log %s: %s", log_path, e)
         return []
+
+
+def _deletion_records(log_path: Path) -> list[dict]:
     records = []
-    for line in lines:
+    for line in _log_lines(log_path):
         try:
             record = json.loads(line)
             ts, slug = float(record["ts"]), str(record["slug"])
@@ -792,10 +822,51 @@ def deleted_projects() -> list[dict]:
 
 
 def last_deleted_at(slug: str) -> float:
-    """When a project under this slug was last deleted, 0 for never. A page
-    that read the project before then (get_project_detail's shown_at) shows
-    one that is gone: what has its slug now was made again, whatever its name."""
+    """When a project under this slug was last deleted, 0 for never."""
     return max((record["ts"] for record in deleted_projects() if record["slug"] == slug), default=0.0)
+
+
+def _another_since(slug: str, seen_at: float) -> bool:
+    """Whether the project under this slug is another one than a page read at
+    seen_at (get_project_detail's shown_at), whatever its name: that one was
+    deleted since, and hasn't been restored.
+
+    Its file is followed through the log. A delete keeps it as it is, under a
+    name of its own in deleted_dir(), and restoring it moves it back out of
+    there. So what has the slug after a delete with no record of having been
+    made here is that project when its kept file is gone, and one Hermes made
+    when it is still there."""
+    kept_as = None  # the file of the one that was read, once it is deleted
+    here = "it"
+    for record in _log_of(slug, seen_at):
+        if "made_at" in record:
+            here = "another"
+            continue
+        if here == "it" or (here == "unknown" and _moved_back(kept_as)):
+            kept_as = record["file"]
+        here = "unknown"
+    return here == "another" or (here == "unknown" and not _moved_back(kept_as))
+
+
+def made_again_at(slug: str) -> float:
+    """The last delete under this slug of a project that isn't the one there
+    now, 0 for none: a page that read the project before then has another."""
+    deletes = [record["ts"] for record in deleted_projects() if record["slug"] == slug]
+    return max((at for at in deletes if _another_since(slug, math.nextafter(at, 0))), default=0.0)
+
+
+def _moved_back(kept_as: str) -> bool:
+    """Whether a deleted project's file is no longer where it was kept. One
+    from before files were kept ("") is nowhere to come back from."""
+    return bool(kept_as) and not (deleted_dir() / kept_as).exists()
+
+
+def _log_of(slug: str, since: float) -> list[dict]:
+    """What the log has of a slug from after `since`, oldest first: its
+    deletes, and the projects made here under it once it had one."""
+    made = [{"made_at": at} for at, made_slug in _made_records() if made_slug == slug and at > since]
+    deleted = [record for record in deleted_projects() if record["slug"] == slug and record["ts"] > since]
+    return sorted([*made, *deleted], key=lambda record: record.get("made_at") or record["ts"])
 
 
 def toggle_task(slug: str, section: str, index: int, done: bool,
@@ -1220,19 +1291,18 @@ def chat_project_gone(slug: str, seen_at: float = 0.0) -> str:
     its slug since, or "" while it is there."""
     if not SLUG_RE.match(str(slug)) or not (PROJECTS_DIR / f"{slug}.md").is_file():
         return "deleted"
-    return "replaced" if seen_at and last_deleted_at(slug) > seen_at else ""
+    return "replaced" if seen_at and _another_since(slug, seen_at) else ""
 
 
 def get_project_chat_context(slug: str, seen_at: float = 0.0) -> str | None:
     """Return a compact, model-facing context block for a dashboard project
     (None when it is gone, chat_project_gone, or can't be read)."""
-    if chat_project_gone(slug, seen_at):
-        return None
     try:
         detail = get_project_detail(slug)
     except ProjectUnreadable:
         return None
-    if detail is None:
+    # Asked once it is read: a project made in its place before that is seen.
+    if detail is None or chat_project_gone(slug, seen_at):
         return None
 
     lines = [

@@ -28,7 +28,6 @@ cached on its own (app.cache.ttl_cache), so a slow-moving figure like the
 price isn't fetched every minute with the hashrate, and a failure is kept
 only FAILURE_RETRY_SECONDS.
 """
-import itertools
 import math
 import re
 import threading
@@ -206,26 +205,32 @@ def _fetch_threshold(wallet: str) -> float | None:
     return threshold / ATOMIC_PER_XMR if threshold is not None else None
 
 
-@ttl_cache(PRICE_TTL_SECONDS, none_seconds=FAILURE_RETRY_SECONDS)
 def _fetch_rates() -> dict | None:
     """XMR's dollar price and the pool's XMR per H/s per day for the coin it
     mines now, each None when the answer lacks it; None when it has neither.
     A rate of 0 counts as missing: the pool reports one while it recomputes.
 
-    Two wallets' polls can ask at once, and the one that asked first be
-    answered last: a figure the other has read meanwhile stays, in the last
-    good rates and in what is returned here, which is cached for everyone."""
-    asked = next(_rates_asked)
+    One request at a time, for every wallet: a poll that comes while another
+    asks waits and takes that answer. With two on their way at once nothing
+    tells which the pool answered with the newer figures: not which was sent
+    first, nor which came back first."""
+    with _rates_lock:
+        return _ask_for_rates()
+
+
+@ttl_cache(PRICE_TTL_SECONDS, none_seconds=FAILURE_RETRY_SECONDS)
+def _ask_for_rates() -> dict | None:
+    """_fetch_rates, by the one caller that has _rates_lock: the last good
+    rates and what is cached are from the last request there was."""
     data = _answer("pool/stats", dict)
     stats = data.get("pool_statistics") if data is not None else None
-    rates = _rates_in(stats) if isinstance(stats, dict) else dict.fromkeys(RATE_KEYS)
-    with _rates_lock:
-        for key, value in rates.items():
-            if _rates_asked_at.get(key, 0) > asked:
-                rates[key] = _last_good_rates[key]
-            elif value is not None:
-                _last_good_rates[key], _rates_asked_at[key] = value, asked
-    return rates if any(value is not None for value in rates.values()) else None
+    rates = _rates_in(stats) if isinstance(stats, dict) else {}
+    read = {key: value for key, value in rates.items() if value is not None}
+    _last_good_rates.update(read)
+    return rates if read else None
+
+
+_fetch_rates.cache_clear = _ask_for_rates.cache_clear
 
 
 def _rates_in(stats: dict) -> dict:
@@ -323,10 +328,7 @@ _last_good_histories: dict[str, dict] = {}
 # a poll that put them into the one it had read, after waiting for the pool,
 # undid a newer snapshot another poll had stored meanwhile.
 _last_good_rates: dict[str, float] = {}
-# Which request to the pool each of them is from, by the order they were asked
-# in. Both change together, under the lock.
-_rates_asked_at: dict[str, int] = {}
-_rates_asked = itertools.count(1)
+# Held while the pool is asked for them.
 _rates_lock = threading.Lock()
 
 
@@ -373,12 +375,12 @@ def get_pool_snapshot(wallet: str) -> dict | None:
 
 
 def _clear_snapshots() -> None:
-    for fetch in (_fetch_stats, _fetch_workers, _fetch_payments, _fetch_threshold, _fetch_rates):
+    for fetch in (_fetch_stats, _fetch_workers, _fetch_payments, _fetch_threshold):
         fetch.cache_clear()
     _last_good_snapshots.clear()
     with _rates_lock:
+        _fetch_rates.cache_clear()
         _last_good_rates.clear()
-        _rates_asked_at.clear()
 
 
 get_pool_snapshot.cache_clear = _clear_snapshots
